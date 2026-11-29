@@ -2,9 +2,9 @@ package dev.firefly.simpletweaks.damageindicator
 
 import dev.firefly.simpletweaks.compat.FSTLog
 import dev.firefly.simpletweaks.compat.event.CriticalHitEvent
+import dev.firefly.simpletweaks.compat.event.EventResult
 import dev.firefly.simpletweaks.compat.event.LivingDamageEvent
 import dev.firefly.simpletweaks.compat.event.SubscribeEvent
-import dev.firefly.simpletweaks.compat.isCrit
 import dev.firefly.simpletweaks.core.Listenable
 import dev.firefly.simpletweaks.core.config.DamageIndicatorConfig
 import dev.firefly.simpletweaks.core.registerEvents
@@ -194,14 +194,21 @@ object DamageIndicatorHandler : Listenable {
      * Melee crit seam.
      *
      * `priority = 100` (`LOWEST`) so a handler that *forces* a crit is already applied when the result is
-     * read (`EnchantCritHandler` runs at `HIGHEST`); `isCrit` covers the forced and the vanilla case.
+     * read (`EnchantCritHandler` runs at `HIGHEST`).
      */
     @SubscribeEvent(priority = 100)
     fun onCriticalHit(event: CriticalHitEvent) {
-        if (!DamageIndicatorConfig.enabled || !event.isCrit) return
+        if (!DamageIndicatorConfig.enabled || !event.isEffectiveCrit) return
         val target = event.target as? LivingEntity ?: return
         markCrit(target, elemental = false)
     }
+
+    /**
+     * Same rule as `EventSeams#critMultiplier`: a `DENY` from a later handler suppresses the crit, so a
+     * vanilla-charged swing that was vetoed must not be marked.
+     */
+    private val CriticalHitEvent.isEffectiveCrit: Boolean
+        get() = result == EventResult.ALLOW || (isVanillaCritical && result == EventResult.DEFAULT)
 
     /** 1.12.2 `onServerTick` (`Phase.END` only). */
     private fun onServerTickEnd(server: MinecraftServer) {
