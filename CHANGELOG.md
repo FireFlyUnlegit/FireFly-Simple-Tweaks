@@ -7,6 +7,41 @@ Cut a release by adding a section headed `## [<mod_version>] - <date>`. `release
 the section whose header contains `[<mod_version>]`, so the heading has to match `mod_version`
 in `gradle.properties`.
 
+## [2.6.0] - 2026-11-29
+
+Minecraft 1.21.1 · Fabric · requires Fabric API and Fabric Language Kotlin
+
+174 custom enchantments (33 advanced forms), 7 elements with reactions, levelled mobs, and a full
+HUD and damage feedback suite.
+
+### Added
+
+**Elemental aura on the info bar**
+An entity's aura is now mirrored to clients, so the info bar shows a coloured line above the name
+(`Fire 2`, same palette as the damage numbers): what it is carrying, and how much, before you commit
+to a hit. Toggle with `Show elemental aura` on the info bar config page.
+
+- Only sent when the element or the whole-unit amount changes, so a decaying aura costs a handful of
+  packets instead of one per tick
+- Safe for vanilla and older clients: it is a new payload id, which `UnknownCustomPayload` discards
+
+### Removed
+
+- Healer: it healed the entity you hit and cancelled the damage, which turned a sword slot into a
+  support tool nobody could aim; the healing line is still covered by Healing Blade, Delayed
+  Recovery and Healing Multiplier
+
+### Fixed
+
+- The `!!` critical mark was painted even when a later listener vetoed the crit, so the popup said
+  "critical" while the damage was computed as a normal hit
+
+### Internal
+
+- Dropped the leftover infinite-bag sources that were still tracked although not on the build path
+- The release workflow now fails before building when the CurseForge project id or token is missing,
+  instead of silently publishing only to GitHub (as happened for 2.5.0)
+
 ## [2.5.0] - 2026-11-28
 
 Minecraft 1.21.1 · Fabric · requires Fabric API and Fabric Language Kotlin
