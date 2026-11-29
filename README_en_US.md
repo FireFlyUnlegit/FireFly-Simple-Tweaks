@@ -12,14 +12,14 @@
 
 A Minecraft mod I build for fun: new enchantments, new mechanics and better combat feedback for vanilla.
 
-Current **1.21.1 / Fabric** release: **v2.5.0** (175 enchantments, 17 elemental reactions, aura gauges, reworked armour curve).
+Current **1.21.1 / Fabric** release: **v2.6.0** (174 enchantments, 17 elemental reactions, aura gauges, reworked armour curve).
 
 ## 🌿 Branches
 
 | Branch                                                                                        | Game version | Loader | Status        |
 |-----------------------------------------------------------------------------------------------|--------------|--------|---------------|
 | [`forge-1.12.2`](https://github.com/FireFlyUnlegit/FireFly-Simple-Tweaks/tree/forge-1.12.2)   | 1.12.2       | Forge  | ✅ Stable     |
-| [`fabric-1.21.1`](https://github.com/FireFlyUnlegit/FireFly-Simple-Tweaks/tree/fabric-1.21.1) | 1.21.1       | Fabric | ✅ **v2.5.0** |
+| [`fabric-1.21.1`](https://github.com/FireFlyUnlegit/FireFly-Simple-Tweaks/tree/fabric-1.21.1) | 1.21.1       | Fabric | ✅ **v2.6.0** |
 
 - The **1.21.1 / Fabric** port is a full cross-version rewrite — see [`MIGRATION.md`](./MIGRATION.md)
 - The two versions are maintained **in parallel**, never merged
@@ -32,12 +32,12 @@ Current **1.21.1 / Fabric** release: **v2.5.0** (175 enchantments, 17 elemental 
 
 ### 🧙 Custom enchantments
 
-**173** unique enchantments, split by rarity:
+**174** unique enchantments, split by rarity:
 
 | Rarity | Count | Rarity | Count |
 |--------|-------|--------|-------|
 | COMMON | 13 | LEGENDARY | 16 |
-| UNCOMMON | 13 | MYTHIC | 13 |
+| UNCOMMON | 12 | MYTHIC | 13 |
 | RARE | 29 | MYSTERY | 14 |
 | EPIC | 36 | UNIQUE | 5 |
 | ADVANCED_COMMON (advanced) | 4 | ADVANCED_EPIC (advanced) | 8 |
@@ -219,7 +219,6 @@ A 100-damage hit: armour 26 → 17 taken; armour 40 → 10 taken.
 | Soul Bound | items are kept on death and return to your inventory |
 | Saturation | slowly restores hunger and saturation |
 | Regeneration | slowly restores health |
-| Healer | converts damage dealt into healing for the target |
 | Healing Blade | heals you for a share of the damage dealt; overflow becomes absorption |
 | Delayed Recovery | part of the damage returns as healing over the next seconds; death cancels it |
 | Healing Multiplier | incoming healing increased by +10%/level of that heal plus a flat 0.25/level; never heals past full health |

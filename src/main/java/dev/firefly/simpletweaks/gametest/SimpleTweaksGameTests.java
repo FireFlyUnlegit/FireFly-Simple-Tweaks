@@ -92,8 +92,8 @@ public class SimpleTweaksGameTests implements FabricGameTest {
         int keys = GeneratedEnchantments.INSTANCE.getKEYS().size();
         int categories = GeneratedEnchantments.INSTANCE.getCATEGORY().size();
         LOGGER.info("[FST-GameTest] generated table: keys={}, categories={}", keys, categories);
-        context.assertEquals(175, keys, "GeneratedEnchantments.KEYS should list all 175 enchantments");
-        context.assertEquals(175, categories, "GeneratedEnchantments.CATEGORY should cover every id");
+        context.assertEquals(174, keys, "GeneratedEnchantments.KEYS should list all 174 enchantments");
+        context.assertEquals(174, categories, "GeneratedEnchantments.CATEGORY should cover every id");
         context.complete();
     }
 
