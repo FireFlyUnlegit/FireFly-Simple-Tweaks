@@ -18,6 +18,7 @@ import dev.firefly.simpletweaks.enchantments.generated.GeneratedEnchantments
 import dev.firefly.simpletweaks.network.packets.PacketCelestialReceiver
 import dev.firefly.simpletweaks.network.packets.PacketDamageIndicatorReceiver
 import dev.firefly.simpletweaks.network.packets.PacketHandshakeReceiver
+import dev.firefly.simpletweaks.network.packets.PacketElementAuraReceiver
 import dev.firefly.simpletweaks.network.packets.PacketMobLevelReceiver
 import dev.firefly.simpletweaks.network.packets.PacketOpenModScreenReceiver
 import dev.firefly.simpletweaks.network.packets.PacketResetAttackCooldownReceiver
@@ -46,6 +47,7 @@ class SimpleTweaksClient : ClientModInitializer {
         PacketHandshakeReceiver.register()
         PacketDamageIndicatorReceiver.register()
         PacketMobLevelReceiver.register()
+        PacketElementAuraReceiver.register()
         PacketOpenModScreenReceiver.register()
         PacketCelestialReceiver.register()
         PacketResetAttackCooldownReceiver.register()
@@ -105,10 +107,10 @@ class SimpleTweaksClient : ClientModInitializer {
         val reactions = ElementReactions.ALL.map { it.key }.distinct().size
         SimpleTweaks.LOGGER.info(
             "{} client ready: {} enchantments ({} advanced forms) + {} elements ({} reactions) " +
-                "+ levelled mobs with a floating name / health / armor bar " +
+                "+ levelled mobs with a floating name / health / armor / elemental-aura bar " +
                 "+ HUD bars, damage numbers and enchantment tooltips " +
                 "+ every command under /simple_tweaks (alias /fst) " +
-                "(v2.5.0, build=devVer.1.0.0)",
+                "(v2.6.0, build=devVer.1.0.0)",
             SimpleTweaks.NAME,
             enchantments,
             advancedForms,

@@ -74,6 +74,11 @@ class SimpleTweaks : ModInitializer {
         // singleplayer world both sides live in this one JVM.
         // Server: announce each mob's level to a player when that player starts tracking it.
         MobLevelTracker.registerEvents()
+        // Server: mirror every entity's elemental aura to the clients that can see it (see ElementAuraTracker).
+        // `registerEvents()` is the Listenable extension (the per-tick scan); `registerTracking()` is the
+        // per-player tracking seam that seeds and clears the table.
+        dev.firefly.simpletweaks.util.elements.ElementAuraTracker.registerEvents()
+        dev.firefly.simpletweaks.util.elements.ElementAuraTracker.registerTracking()
         // Server: hand every mob a level at spawn, not only the ones that wear equipment (see its KDoc).
         MobSpawnEnhancer.register()
         // Server: out-of-combat healing for mobs (see MobRegen).

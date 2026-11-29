@@ -4,6 +4,8 @@ import dev.firefly.simpletweaks.client.hud.HudBar
 import dev.firefly.simpletweaks.compat.FSTLog
 import dev.firefly.simpletweaks.core.config.ConfigBounds
 import dev.firefly.simpletweaks.core.config.MobInfoBarConfig
+import dev.firefly.simpletweaks.util.elements.ElementAuraSync
+import dev.firefly.simpletweaks.util.elements.ElementType
 import net.fabricmc.fabric.api.client.rendering.v1.WorldRenderContext
 import net.fabricmc.fabric.api.client.rendering.v1.WorldRenderEvents
 import net.minecraft.client.MinecraftClient
@@ -19,6 +21,7 @@ import net.minecraft.entity.LivingEntity
 import net.minecraft.entity.attribute.EntityAttributes
 import net.minecraft.entity.mob.MobEntity
 import net.minecraft.entity.player.PlayerEntity
+import net.minecraft.text.Text
 import net.minecraft.util.Identifier
 import net.minecraft.util.math.Box
 import net.minecraft.util.math.Vec3d
@@ -45,6 +48,8 @@ object MobInfoBarRenderer {
     private const val GROUP_W = ICON + BAR_W
     private const val GROUP_LEFT = -GROUP_W / 2f
     private const val NAME_Y = -12f
+    /** One text line above the name; only occupies space when the entity carries an aura. */
+    private const val AURA_Y = NAME_Y - 9f
     private const val ARMOR_Y = BAR_H + 1f
     private const val NAME_LIMIT = 28
     private const val MAX_BARS = 24
@@ -133,10 +138,11 @@ object MobInfoBarRenderer {
                 if (alphaMul <= 0.02f) continue
                 val armor = entity.getAttributeValue(EntityAttributes.GENERIC_ARMOR)
                 val bottomY = if (MobInfoBarConfig.showArmor && armor > 0.0) ARMOR_Y + ICON else BAR_H
+                val topY = if (aura(entity) != null) AURA_Y - 3f else NAME_Y - 3f
                 billboard(matrices, entity, pos, camera)
                 quad(
                     panelVc, matrices,
-                    GROUP_LEFT - 4f, NAME_Y - 3f, -GROUP_LEFT + 4f, bottomY + 3f,
+                    GROUP_LEFT - 4f, topY, -GROUP_LEFT + 4f, bottomY + 3f,
                     Z_BACK, tint(panel, alphaMul)
                 )
                 matrices.pop()
@@ -185,6 +191,14 @@ object MobInfoBarRenderer {
             if (label.isNotEmpty()) {
                 textRenderer.draw(
                     label, -textRenderer.getWidth(label) / 2f, NAME_Y, tint(LABEL, alphaMul),
+                    true, matrix, consumers, layer, 0, LIGHT
+                )
+            }
+            val aura = aura(entity)
+            if (aura != null) {
+                val (text, color) = aura
+                textRenderer.draw(
+                    text, -textRenderer.getWidth(text) / 2f, AURA_Y, tint(color, alphaMul),
                     true, matrix, consumers, layer, 0, LIGHT
                 )
             }
@@ -291,6 +305,22 @@ object MobInfoBarRenderer {
         is PlayerEntity -> MobInfoBarConfig.showPlayers
         is MobEntity -> true
         else -> false
+    }
+
+    /**
+     * Aura read-out as (text, colour), or null when the entity carries none.
+     *
+     * Colour comes from [ElementType.color], so the line reads as the same element the damage numbers
+     * use. The value is printed in **whole units** because that is the only resolution the server sends
+     * (it re-syncs when the whole-number bucket changes), and because the reaction thresholds
+     * (`STRONG` = 2, `ULTRA` = 4) sit exactly on whole numbers.
+     */
+    private fun aura(entity: LivingEntity): Pair<String, Int>? {
+        if (!MobInfoBarConfig.showElementAura) return null
+        val (element, units) = ElementAuraSync.peek(entity) ?: return null
+        if (units <= 0f) return null
+        val name = Text.translatable("element.simple_tweaks." + element.id).string
+        return (name + " " + units.roundToInt()) to element.color
     }
 
     private fun label(entity: LivingEntity): String {

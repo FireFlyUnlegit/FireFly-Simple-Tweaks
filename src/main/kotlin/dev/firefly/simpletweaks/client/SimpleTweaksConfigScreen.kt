@@ -386,6 +386,9 @@ class SimpleTweaksConfigScreen(private val parent: Screen?) :
                 boolRow("mobInfoBar.showPlayers", { MobInfoBarConfig.showPlayers }) {
                     MobInfoBarConfig.showPlayers = it
                 }
+                boolRow("mobInfoBar.showElementAura", { MobInfoBarConfig.showElementAura }) {
+                    MobInfoBarConfig.showElementAura = it
+                }
                 boolRow("mobInfoBar.hideVanillaName", { MobInfoBarConfig.hideVanillaName }) {
                     MobInfoBarConfig.hideVanillaName = it
                 }

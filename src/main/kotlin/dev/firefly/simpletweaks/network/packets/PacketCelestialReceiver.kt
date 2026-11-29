@@ -34,6 +34,8 @@ object PacketCelestialReceiver {
             ClientManaPoolCache.clear()
             // Entity ids are reused across sessions; a stale level would tag the wrong mob.
             MobLevelSync.clear()
+            // Same reason: the aura map is keyed by entity id too.
+            dev.firefly.simpletweaks.util.elements.ElementAuraSync.clear()
             // The health bar's damage ghost must not survive into the next world (a new player starts
             // full, and a trail from the previous session would draw as phantom damage).
             BarHealthHud.reset()

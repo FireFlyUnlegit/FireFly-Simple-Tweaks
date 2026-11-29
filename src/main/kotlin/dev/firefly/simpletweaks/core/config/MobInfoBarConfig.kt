@@ -22,6 +22,10 @@ object MobInfoBarConfig {
     @JvmStatic
     var showPlayers: Boolean = false
 
+    /** Extra line above the name showing the elemental aura the server reported for that entity. */
+    @JvmStatic
+    var showElementAura: Boolean = true
+
     @JvmStatic
     var hideVanillaName: Boolean = true
 

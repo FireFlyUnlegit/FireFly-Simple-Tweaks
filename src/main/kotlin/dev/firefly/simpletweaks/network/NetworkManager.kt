@@ -11,6 +11,7 @@ import net.minecraft.screen.EnchantmentScreenHandler
 import dev.firefly.simpletweaks.network.packets.PacketHandshake
 import dev.firefly.simpletweaks.network.packets.PacketLaser
 import dev.firefly.simpletweaks.network.packets.PacketManaPoolSync
+import dev.firefly.simpletweaks.network.packets.PacketElementAura
 import dev.firefly.simpletweaks.network.packets.PacketMobLevel
 import dev.firefly.simpletweaks.network.packets.PacketOpenModScreen
 import dev.firefly.simpletweaks.network.packets.PacketResetAttackCooldown
@@ -93,6 +94,9 @@ object NetworkManager {
         // Mob levels: the level lives in server-side NBT, so the client cannot derive it. Sent once per
         // player when tracking starts -- see `PacketMobLevel` and `MobLevelSync`.
         PayloadTypeRegistry.playS2C().register(PacketMobLevel.ID, PacketMobLevel.CODEC)
+        // Elemental aura on an entity -- server-side WeakHashMap state, so the client cannot derive it.
+        // See `ElementAuraTracker`; a new payload id needs no PROTOCOL_VERSION bump (AGENTS §4.11).
+        PayloadTypeRegistry.playS2C().register(PacketElementAura.ID, PacketElementAura.CODEC)
         // InfinitePower laser — the project's FIRST C2S payload. See docs/infinite-power-deferred.md §9.
         PayloadTypeRegistry.playC2S().register(PacketLaser.ID, PacketLaser.CODEC)
         // Enchanting table advanced mode: the client toggles it, the server enforces the cost.
