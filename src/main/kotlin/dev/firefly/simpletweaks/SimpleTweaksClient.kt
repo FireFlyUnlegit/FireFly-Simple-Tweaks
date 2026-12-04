@@ -110,7 +110,7 @@ class SimpleTweaksClient : ClientModInitializer {
                 "+ levelled mobs with a floating name / health / armor / elemental-aura bar " +
                 "+ HUD bars, damage numbers and enchantment tooltips " +
                 "+ every command under /simple_tweaks (alias /fst) " +
-                "(v2.6.0, build=devVer.1.0.0)",
+                "(v2.6.0, build=devVer.1.0.1)",
             SimpleTweaks.NAME,
             enchantments,
             advancedForms,

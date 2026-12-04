@@ -15,6 +15,7 @@ import net.minecraft.client.render.WorldRenderer
 import net.minecraft.client.render.Camera
 import net.minecraft.client.render.VertexConsumer
 import net.minecraft.client.render.VertexConsumerProvider
+import net.minecraft.client.texture.GuiAtlasManager
 import net.minecraft.client.texture.Sprite
 import net.minecraft.client.util.math.MatrixStack
 import net.minecraft.entity.LivingEntity
@@ -83,7 +84,25 @@ object MobInfoBarRenderer {
 
     private val candidates = ArrayList<LivingEntity>(32)
     private val ghosts = HashMap<Int, HudBar.Smooth>()
+    private val rows = ArrayList<Row>(MAX_BARS)
     private var loggedIcon = false
+
+    /** Everything one frame needs about one bar, so each layer pass can re-push the same billboard. */
+    private class Row {
+        lateinit var entity: LivingEntity
+        var pos: Vec3d = Vec3d.ZERO
+        var alpha = 0f
+        var ratio = 0f
+        var ghost = 0f
+        var low = false
+        var showArmor = false
+        var label = ""
+        var auraText: String? = null
+        var auraColor = 0
+        var hp = ""
+        var armorText = ""
+        var armorX = 0f
+    }
 
     fun register() {
         WorldRenderEvents.AFTER_ENTITIES.register { context -> render(context) }
@@ -123,104 +142,148 @@ object MobInfoBarRenderer {
         candidates.sortBy { it.squaredDistanceTo(camera.pos) }
         val drawn = min(candidates.size, MAX_BARS)
 
-        // Panels are their own batch. Translucent quads are sorted by distance inside a layer, so a panel
-        // submitted together with the bars can be blended on top of its own fill and text, which made a
-        // higher `backgroundOpacity` dim everything above it. Flushing first makes "background" actually
-        // sit behind.
-        if (MobInfoBarConfig.backgroundOpacity > 0) {
-            val panelVc = consumers.getBuffer(RenderLayer.getDebugFilledBox())
-            val panel = (MobInfoBarConfig.backgroundOpacity * 255 / 100) shl 24
-            for (index in 0 until drawn) {
-                val entity = candidates[index]
-                val pos = entity.getLerpedPos(tickDelta)
-                val dist = pos.distanceTo(camera.pos)
-                val alphaMul = ((max - dist) / FADE).coerceIn(0.0, 1.0).toFloat()
-                if (alphaMul <= 0.02f) continue
-                val armor = entity.getAttributeValue(EntityAttributes.GENERIC_ARMOR)
-                val bottomY = if (MobInfoBarConfig.showArmor && armor > 0.0) ARMOR_Y + ICON else BAR_H
-                val topY = if (aura(entity) != null) AURA_Y - 3f else NAME_Y - 3f
-                billboard(matrices, entity, pos, camera)
-                quad(
-                    panelVc, matrices,
-                    GROUP_LEFT - 4f, topY, -GROUP_LEFT + 4f, bottomY + 3f,
-                    Z_BACK, tint(panel, alphaMul)
-                )
-                matrices.pop()
-            }
-            consumers.draw()
-        }
-
-        // draw() invalidates every BufferBuilder returned by the immediate provider, so obtain the bar
-        // buffer only after the panel flush.
-        val vc = consumers.getBuffer(RenderLayer.getDebugFilledBox())
-
+        rows.clear()
         for (index in 0 until drawn) {
             val entity = candidates[index]
             val pos = entity.getLerpedPos(tickDelta)
             val dist = pos.distanceTo(camera.pos)
-            val alphaMul = ((max - dist) / FADE).coerceIn(0.0, 1.0).toFloat()
-            if (alphaMul <= 0.02f) continue
+            val alpha = ((max - dist) / FADE).coerceIn(0.0, 1.0).toFloat()
+            if (alpha <= 0.02f) continue
 
             val maxHealth = entity.maxHealth.coerceAtLeast(1f)
             val health = entity.health.coerceIn(0f, maxHealth)
             val ratio = health / maxHealth
-            val ghost = ghosts.getOrPut(entity.id) { HudBar.Smooth() }.update(ratio)
-            val low = ratio < 0.3f
-            val armor = entity.getAttributeValue(EntityAttributes.GENERIC_ARMOR)
-            val showArmor = MobInfoBarConfig.showArmor && armor > 0.0
-
-            billboard(matrices, entity, pos, camera)
-
-            val matrix = matrices.peek().positionMatrix
-            val layer = TextRenderer.TextLayerType.POLYGON_OFFSET
-
-            // Icon pairs exactly like HudBar.icon: container first, then the fill on top.
-            val heartTop = if (ratio < 0.6f) HEART_HALF else HEART_FULL
-            icon(consumers, matrices, atlas.getSprite(HEART_CONTAINER), atlas.getSprite(heartTop), GROUP_LEFT, 0f, alphaMul)
-            frame(vc, matrices, GROUP_LEFT + ICON, 0f, BAR_W, BAR_H, alphaMul)
-
-            val innerW = BAR_W - 2f
-            val filled = ceil(innerW * ratio).toInt()
-            val ghostPx = ceil(innerW * ghost.coerceIn(0f, 1f)).toInt()
-            if (ghostPx > filled) {
-                quad(vc, matrices, GROUP_LEFT + ICON + 1f + filled, 1f, GROUP_LEFT + ICON + 1f + ghostPx, BAR_H - 1f, Z_GHOST, tint(GHOST, alphaMul))
-            }
-            fillRows(vc, matrices, GROUP_LEFT + ICON, BAR_W, BAR_H, ratio, low, alphaMul)
-
-            val label = label(entity)
-            if (label.isNotEmpty()) {
-                textRenderer.draw(
-                    label, -textRenderer.getWidth(label) / 2f, NAME_Y, tint(LABEL, alphaMul),
-                    true, matrix, consumers, layer, 0, LIGHT
-                )
-            }
             val aura = aura(entity)
-            if (aura != null) {
-                val (text, color) = aura
+            val armor = entity.getAttributeValue(EntityAttributes.GENERIC_ARMOR)
+
+            val row = Row()
+            row.entity = entity
+            row.pos = pos
+            row.alpha = alpha
+            row.ratio = ratio
+            row.ghost = ghosts.getOrPut(entity.id) { HudBar.Smooth() }.update(ratio)
+            row.low = ratio < 0.3f
+            row.showArmor = MobInfoBarConfig.showArmor && armor > 0.0
+            row.label = label(entity)
+            row.auraText = aura?.first
+            row.auraColor = aura?.second ?: 0
+            row.hp = hpText(health, maxHealth, ratio)
+            if (row.showArmor) {
+                row.armorText = HudBar.number(armor)
+                row.armorX = -(ICON + 2f + textRenderer.getWidth(row.armorText)) / 2f
+            }
+            rows.add(row)
+        }
+        if (rows.isEmpty()) return
+
+        // One pass per layer. `VertexConsumerProvider.Immediate.getBuffer` finishes the layer that was
+        // building as soon as a different layer is requested, so a buffer must never be held across a
+        // layer switch — that is what used to throw "Not building!" here. Passes also keep panels behind
+        // bars: translucent quads are distance-sorted inside a layer, so background and fill in one batch
+        // could blend the panel on top of its own content.
+        drawPanels(consumers, matrices, camera)
+        drawBars(consumers, matrices, camera)
+        drawIcons(consumers, matrices, camera, atlas)
+        drawText(consumers, matrices, camera, textRenderer)
+    }
+
+    private fun drawPanels(
+        consumers: VertexConsumerProvider.Immediate,
+        matrices: MatrixStack,
+        camera: Camera
+    ) {
+        if (MobInfoBarConfig.backgroundOpacity <= 0) return
+        val vc = consumers.getBuffer(RenderLayer.getDebugFilledBox())
+        val panel = (MobInfoBarConfig.backgroundOpacity * 255 / 100) shl 24
+        for (row in rows) {
+            val topY = if (row.auraText != null) AURA_Y - 3f else NAME_Y - 3f
+            val bottomY = if (row.showArmor) ARMOR_Y + ICON else BAR_H
+            billboard(matrices, row.entity, row.pos, camera)
+            quad(vc, matrices, GROUP_LEFT - 4f, topY, -GROUP_LEFT + 4f, bottomY + 3f, Z_BACK, tint(panel, row.alpha))
+            matrices.pop()
+        }
+        consumers.draw()
+    }
+
+    private fun drawBars(
+        consumers: VertexConsumerProvider.Immediate,
+        matrices: MatrixStack,
+        camera: Camera
+    ) {
+        val vc = consumers.getBuffer(RenderLayer.getDebugFilledBox())
+        val innerW = BAR_W - 2f
+        for (row in rows) {
+            billboard(matrices, row.entity, row.pos, camera)
+            frame(vc, matrices, GROUP_LEFT + ICON, 0f, BAR_W, BAR_H, row.alpha)
+
+            val filled = ceil(innerW * row.ratio).toInt()
+            val ghostPx = ceil(innerW * row.ghost.coerceIn(0f, 1f)).toInt()
+            if (ghostPx > filled) {
+                quad(vc, matrices, GROUP_LEFT + ICON + 1f + filled, 1f, GROUP_LEFT + ICON + 1f + ghostPx, BAR_H - 1f, Z_GHOST, tint(GHOST, row.alpha))
+            }
+            fillRows(vc, matrices, GROUP_LEFT + ICON, BAR_W, BAR_H, row.ratio, row.low, row.alpha)
+            matrices.pop()
+        }
+        consumers.draw()
+    }
+
+    private fun drawIcons(
+        consumers: VertexConsumerProvider.Immediate,
+        matrices: MatrixStack,
+        camera: Camera,
+        atlas: GuiAtlasManager
+    ) {
+        val container = atlas.getSprite(HEART_CONTAINER)
+        val full = atlas.getSprite(HEART_FULL)
+        val half = atlas.getSprite(HEART_HALF)
+        val armorEmpty = atlas.getSprite(ARMOR_EMPTY)
+        val armorFull = atlas.getSprite(ARMOR_FULL)
+        val layerId = (container ?: full ?: half ?: armorEmpty ?: armorFull)?.atlasId ?: return
+        val vc = consumers.getBuffer(RenderLayer.getTextPolygonOffset(layerId))
+        for (row in rows) {
+            billboard(matrices, row.entity, row.pos, camera)
+            icon(vc, matrices, container, if (row.ratio < 0.6f) half else full, GROUP_LEFT, 0f, row.alpha)
+            if (row.showArmor) icon(vc, matrices, armorEmpty, armorFull, row.armorX, ARMOR_Y, row.alpha)
+            matrices.pop()
+        }
+        consumers.draw()
+    }
+
+    private fun drawText(
+        consumers: VertexConsumerProvider.Immediate,
+        matrices: MatrixStack,
+        camera: Camera,
+        textRenderer: TextRenderer
+    ) {
+        val layer = TextRenderer.TextLayerType.POLYGON_OFFSET
+        for (row in rows) {
+            billboard(matrices, row.entity, row.pos, camera)
+            val matrix = matrices.peek().positionMatrix
+            if (row.label.isNotEmpty()) {
                 textRenderer.draw(
-                    text, -textRenderer.getWidth(text) / 2f, AURA_Y, tint(color, alphaMul),
+                    row.label, -textRenderer.getWidth(row.label) / 2f, NAME_Y, tint(LABEL, row.alpha),
                     true, matrix, consumers, layer, 0, LIGHT
                 )
             }
-            val hpText = hpText(health, maxHealth, ratio)
-            if (hpText.isNotEmpty()) {
+            val auraText = row.auraText
+            if (auraText != null) {
                 textRenderer.draw(
-                    hpText, GROUP_LEFT + ICON + (BAR_W - textRenderer.getWidth(hpText)) / 2f, 1f,
-                    tint(LABEL, alphaMul), true, matrix, consumers, layer, 0, LIGHT
-                )
-            }
-
-            if (showArmor) {
-                val armorText = HudBar.number(armor)
-                val rowW = ICON + 2f + textRenderer.getWidth(armorText)
-                val rowX = -rowW / 2f
-                icon(consumers, matrices, atlas.getSprite(ARMOR_EMPTY), atlas.getSprite(ARMOR_FULL), rowX, ARMOR_Y, alphaMul)
-                textRenderer.draw(
-                    armorText, rowX + ICON + 2f, ARMOR_Y, tint(LABEL, alphaMul),
+                    auraText, -textRenderer.getWidth(auraText) / 2f, AURA_Y, tint(row.auraColor, row.alpha),
                     true, matrix, consumers, layer, 0, LIGHT
                 )
             }
-
+            if (row.hp.isNotEmpty()) {
+                textRenderer.draw(
+                    row.hp, GROUP_LEFT + ICON + (BAR_W - textRenderer.getWidth(row.hp)) / 2f, 1f,
+                    tint(LABEL, row.alpha), true, matrix, consumers, layer, 0, LIGHT
+                )
+            }
+            if (row.showArmor) {
+                textRenderer.draw(
+                    row.armorText, row.armorX + ICON + 2f, ARMOR_Y, tint(LABEL, row.alpha),
+                    true, matrix, consumers, layer, 0, LIGHT
+                )
+            }
             matrices.pop()
         }
         consumers.draw()
@@ -246,7 +309,7 @@ object MobInfoBarRenderer {
 
     /** Container sprite then fill sprite, the layering that gives vanilla icons their outline. */
     private fun icon(
-        consumers: VertexConsumerProvider,
+        vc: VertexConsumer,
         matrices: MatrixStack,
         container: Sprite?,
         fill: Sprite?,
@@ -261,9 +324,9 @@ object MobInfoBarRenderer {
                     "icon atlas=${container.atlasId} u=${container.getFrameU(0f)}..${container.getFrameU(1f)} v=${container.getFrameV(0f)}..${container.getFrameV(1f)}"
                 }
             }
-            drawSprite(consumers, matrices, container, x, y, ICON, tint(0xFFFFFFFF.toInt(), alphaMul))
+            drawSprite(vc, matrices, container, x, y, ICON, tint(0xFFFFFFFF.toInt(), alphaMul))
         }
-        if (fill != null) drawSprite(consumers, matrices, fill, x, y, ICON, tint(0xFFFFFFFF.toInt(), alphaMul))
+        if (fill != null) drawSprite(vc, matrices, fill, x, y, ICON, tint(0xFFFFFFFF.toInt(), alphaMul))
     }
 
     /** 1 px outline with cut corners, like `HudBar.frame`. */
@@ -349,7 +412,7 @@ object MobInfoBarRenderer {
 
     /** GUI-atlas sprite in the current billboard space; [size] is the edge length in pixels. */
     private fun drawSprite(
-        consumers: VertexConsumerProvider,
+        vc: VertexConsumer,
         matrices: MatrixStack,
         sprite: Sprite,
         x: Float,
@@ -370,7 +433,6 @@ object MobInfoBarRenderer {
         val u1 = sprite.getFrameU(1f)
         val v0 = sprite.getFrameV(0f)
         val v1 = sprite.getFrameV(1f)
-        val vc = consumers.getBuffer(RenderLayer.getTextPolygonOffset(sprite.atlasId))
         vc.vertex(m, x, y, z).color(r, g, b, a).texture(u0, v0).light(LIGHT)
         vc.vertex(m, x, y + size, z).color(r, g, b, a).texture(u0, v1).light(LIGHT)
         vc.vertex(m, x + size, y + size, z).color(r, g, b, a).texture(u1, v1).light(LIGHT)
