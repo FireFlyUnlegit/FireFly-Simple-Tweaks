@@ -113,7 +113,7 @@ class SimpleTweaksClient : ClientModInitializer {
                 "+ per-save gameplay config + an element reaction codex + a categorised config screen " +
                 "+ HUD bars, damage numbers and enchantment tooltips " +
                 "+ /simple_tweaks (alias /fst): enchant, summon, hate, calm, stconfig, enchantinfo, codex " +
-                "(v2.6.2, build=devVer.1.0.0)",
+                "(v2.6.3, build=devVer.1.0.0)",
             SimpleTweaks.NAME,
             enchantments,
             advancedForms,

@@ -7,6 +7,12 @@ Cut a release by adding a section headed `## [<mod_version>] - <date>`. `release
 the section whose header contains `[<mod_version>]`, so the heading has to match `mod_version`
 in `gradle.properties`.
 
+## [2.6.3] - 2027-01-01
+
+Minecraft 1.21.1 · Fabric · requires Fabric API and Fabric Language Kotlin
+
+Maintenance release. Gameplay, commands and configuration are identical to 2.6.2; the mod version was bumped for a fresh build.
+
 ## [2.6.2] - 2027-01-01
 
 Minecraft 1.21.1 · Fabric · requires Fabric API and Fabric Language Kotlin
