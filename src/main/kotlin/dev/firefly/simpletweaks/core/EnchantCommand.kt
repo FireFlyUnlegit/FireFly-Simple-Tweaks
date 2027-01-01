@@ -8,10 +8,17 @@ import com.mojang.brigadier.context.CommandContext
 import com.mojang.brigadier.exceptions.Dynamic2CommandExceptionType
 import com.mojang.brigadier.exceptions.SimpleCommandExceptionType
 import dev.firefly.simpletweaks.core.config.ConfigBounds
+import dev.firefly.simpletweaks.core.config.EnchantTuningConfig
+import dev.firefly.simpletweaks.core.config.MobInfoBarConfig
 import dev.firefly.simpletweaks.core.config.SimpleTweaksConfig
 import dev.firefly.simpletweaks.core.config.MobEnhancementConfig
 import dev.firefly.simpletweaks.compat.FSTLog
+import dev.firefly.simpletweaks.enchantments.generated.GeneratedEnchantments
 import dev.firefly.simpletweaks.util.EnchantPresence
+import dev.firefly.simpletweaks.util.elements.ElementReactions
+import dev.firefly.simpletweaks.util.elements.ElementType
+import dev.firefly.simpletweaks.enchantments.handlers.element.ElementEnchantments
+import dev.firefly.simpletweaks.util.mobs.MobAffix
 import dev.firefly.simpletweaks.util.mobs.MobLevels
 import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback
 import net.minecraft.command.CommandRegistryAccess
@@ -100,6 +107,14 @@ object EnchantCommand {
     private const val KEY_NO_ITEM = "commands.simple_tweaks.enchant.no_item"
     private const val KEY_UNSUPPORTED = "commands.simple_tweaks.enchant.unsupported_item"
     private const val KEY_DIFFICULTY = "commands.simple_tweaks.difficulty"
+    private const val KEY_BAN = "commands.simple_tweaks.enchant.ban"
+    private const val KEY_BAN_AGAIN = "commands.simple_tweaks.enchant.ban_again"
+    private const val KEY_BAN_USAGE = "commands.simple_tweaks.enchant.ban_usage"
+    private const val KEY_UNBAN = "commands.simple_tweaks.enchant.unban"
+    private const val KEY_NOT_BANNED = "commands.simple_tweaks.enchant.not_banned"
+    private const val KEY_BLACKLIST = "commands.simple_tweaks.enchant.blacklist"
+    private const val KEY_BLACKLIST_EMPTY = "commands.simple_tweaks.enchant.blacklist_empty"
+    private const val KEY_DIAGNOSE_HEADER = "commands.simple_tweaks.diagnose"
 
     /**
      * Two arguments, hence `Dynamic2...`: the offending name **and** the valid list. The list is
@@ -149,6 +164,9 @@ object EnchantCommand {
                             ctx.source.sendError(Text.translatable(KEY_USAGE))
                             0
                         }
+                        .then(banNode(registryAccess))
+                        .then(unbanNode(registryAccess))
+                        .then(blacklistNode())
                         .then(
                             CommandManager.argument("targets", EntityArgumentType.entities())
                                 .then(
@@ -176,9 +194,13 @@ object EnchantCommand {
                                                 )
                                         )
                                 )
-                        )
+                    )
                 )
+                .then(MobSummonCommand.node(registryAccess))
+                .then(MobHateCommand.node())
+                .then(MobHateCommand.calmNode())
                 .then(difficultyNode())
+                .then(diagnoseNode())
             .then(DebugItemCommand.node())
         )
 
@@ -197,6 +219,117 @@ object EnchantCommand {
      *
      * `0` is legal and means "no offset", so the same argument doubles as the reset.
      */
+    private fun banNode(registryAccess: CommandRegistryAccess): LiteralArgumentBuilder<ServerCommandSource> =
+        CommandManager.literal("ban")
+            .requires { it.hasPermissionLevel(2) }
+            .executes { ctx ->
+                ctx.source.sendError(Text.translatable(KEY_BAN_USAGE))
+                0
+            }
+            .then(
+                CommandManager.argument(
+                    "enchantment",
+                    RegistryEntryReferenceArgumentType.registryEntry(registryAccess, RegistryKeys.ENCHANTMENT),
+                ).executes { ctx ->
+                    val entry = RegistryEntryReferenceArgumentType.getEnchantment(ctx, "enchantment")
+                    val id = entry.key.map { it.value.path }.orElse("?")
+                    val already = EnchantTuningConfig.isBanned(id)
+                    EnchantTuningConfig.ban(id)
+                    invalidatePresence()
+                    if (already) ctx.source.sendError(Text.translatable(KEY_BAN_AGAIN, id))
+                    else ctx.source.sendFeedback({ Text.translatable(KEY_BAN, id, EnchantTuningConfig.banned.size) }, true)
+                    FSTLog.log("EnchantTuning") { "ban=$id already=$already size=${EnchantTuningConfig.banned.size}" }
+                    1
+                }
+            )
+
+    private fun unbanNode(registryAccess: CommandRegistryAccess): LiteralArgumentBuilder<ServerCommandSource> =
+        CommandManager.literal("unban")
+            .requires { it.hasPermissionLevel(2) }
+            .then(
+                CommandManager.argument(
+                    "enchantment",
+                    RegistryEntryReferenceArgumentType.registryEntry(registryAccess, RegistryKeys.ENCHANTMENT),
+                ).executes { ctx ->
+                    val entry = RegistryEntryReferenceArgumentType.getEnchantment(ctx, "enchantment")
+                    val id = entry.key.map { it.value.path }.orElse("?")
+                    if (!EnchantTuningConfig.isBanned(id)) {
+                        ctx.source.sendError(Text.translatable(KEY_NOT_BANNED, id))
+                        return@executes 0
+                    }
+                    EnchantTuningConfig.unban(id)
+                    invalidatePresence()
+                    ctx.source.sendFeedback({ Text.translatable(KEY_UNBAN, id, EnchantTuningConfig.banned.size) }, true)
+                    FSTLog.log("EnchantTuning") { "unban=$id size=${EnchantTuningConfig.banned.size}" }
+                    1
+                }
+            )
+
+    private fun blacklistNode(): LiteralArgumentBuilder<ServerCommandSource> =
+        CommandManager.literal("blacklist")
+            .executes { ctx ->
+                val banned = EnchantTuningConfig.banned
+                if (banned.isEmpty()) {
+                    ctx.source.sendFeedback({ Text.translatable(KEY_BLACKLIST_EMPTY) }, false)
+                } else {
+                    ctx.source.sendFeedback({ Text.translatable(KEY_BLACKLIST, banned.size) }, false)
+                    // Ids are data, not prose: one literal line beats a translatable with a `%s` list.
+                    ctx.source.sendFeedback({ Text.literal(banned.sorted().joinToString(", ")) }, false)
+                }
+                banned.size
+            }
+
+    /** A ban changes what an already-built snapshot reports, so every cached profile must go. */
+    private fun invalidatePresence() {
+        EnchantPresence.clear()
+        SimpleTweaksConfig.save()
+    }
+
+    /**
+     * `<root> diagnose` — one screenful of "what is actually on" for support reports.
+     *
+     * The pieces exist in four different configs and three static tables; asking a player to paste four
+     * JSON sections is how a report becomes three round trips. Read-only.
+     */
+    private fun diagnoseNode(): LiteralArgumentBuilder<ServerCommandSource> =
+        CommandManager.literal("diagnose")
+            .executes { ctx ->
+                val source = ctx.source
+                val banned = EnchantTuningConfig.banned
+                source.sendFeedback({ Text.translatable(KEY_DIAGNOSE_HEADER) }, false)
+                source.sendFeedback(
+                    {
+                        Text.literal(
+                            "enchantments=${GeneratedEnchantments.HANDLERS.size} " +
+                                "handlers=${GeneratedEnchantments.HANDLERS.size - ElementEnchantments.ALL.size} " +
+                                "elements=${ElementType.entries.size - 1} " +
+                                "reactions=${ElementReactions.ALL.size} " +
+                                "affixes=${MobAffix.entries.size} banned=${banned.size}"
+                        )
+                    },
+                    false,
+                )
+                source.sendFeedback(
+                    {
+                        Text.literal(
+                            "mobs{levels=${MobEnhancementConfig.levelsEnabled}, " +
+                                "enchant=${MobEnhancementConfig.enchantmentsEnabled}, " +
+                                "elements=${MobEnhancementConfig.elementsEnabled}, " +
+                                "affixes=${MobEnhancementConfig.affixesEnabled}} " +
+                                "bar{enabled=${MobInfoBarConfig.enabled}, traits=${MobInfoBarConfig.showMobTraits}}"
+                        )
+                    },
+                    false,
+                )
+                if (banned.isNotEmpty()) {
+                    source.sendFeedback({ Text.literal("banned: " + banned.sorted().joinToString(", ")) }, false)
+                }
+                FSTLog.log("Diagnose") {
+                    "banned=${banned.size} handlers=${GeneratedEnchantments.HANDLERS.size}"
+                }
+                1
+            }
+
     private fun difficultyNode(): LiteralArgumentBuilder<ServerCommandSource> =
         CommandManager.literal("difficulty")
             .requires { it.hasPermissionLevel(2) }

@@ -1,533 +1,495 @@
 package dev.firefly.simpletweaks.client
 
+import dev.firefly.simpletweaks.core.config.ConfigBounds
 import dev.firefly.simpletweaks.core.config.DamageIndicatorConfig
 import dev.firefly.simpletweaks.core.config.GeneralConfig
 import dev.firefly.simpletweaks.core.config.MobEnhancementConfig
 import dev.firefly.simpletweaks.core.config.MobInfoBarConfig
-import dev.firefly.simpletweaks.core.config.ConfigBounds
 import dev.firefly.simpletweaks.core.config.SimpleTweaksConfig
 import net.minecraft.client.gui.DrawContext
 import net.minecraft.client.gui.screen.Screen
 import net.minecraft.client.gui.tooltip.Tooltip
+import net.minecraft.client.gui.widget.ClickableWidget
 import net.minecraft.client.gui.widget.ButtonWidget
 import net.minecraft.client.gui.widget.TextFieldWidget
 import net.minecraft.text.Text
 import net.minecraft.util.Formatting
+import kotlin.math.min
 
 /**
- * In-game config screen, opened by the client command `/stconfig`.
+ * In-game config screen: a category column on the left, the options of the selected category on the
+ * right.
  *
- * <h2>Why this shape</h2>
- * 1.12.2's config GUI was a 673-line screen built on a 229-line `Module`/`Configurable`/`Value`
- * framework, and phase-6 batch 5 (replicating it) was **cut** as poor value. This screen is a
- * purpose-built alternative: a plain vanilla [Screen] driven directly off the two config objects,
- * with **no** framework and **no** new dependency (Cloth Config / ModMenu were considered and are not
- * needed for something this small).
+ * Categories replace the old page tabs — a page split was forced by the 9-row height budget, and it
+ * scattered one subsystem's options across numbering that meant nothing to a player. Everything below
+ * the window is one scrollable column, so a category can grow past the visible height without a new
+ * page appearing.
  *
- * <p>It is **client-only**, and it opens from a **client command**, so it never has to send anything
- * over the network — unlike 1.12.2, which had to register a `IGuiHandler` on both sides.
- *
- * <h2>Layout</h2>
- * Options are split across pages rather than put in a scrolling list, because the whole live option
- * set is small (20 entries as of `build=cleanup26`) and a fixed page layout fits any GUI scale without
- * a custom list widget. Rows are 20 px so a 9-row page plus header and footer stays under a 240 px
- * logical height, which is the smallest the game realistically uses — **that is why the damage
- * indicator got a second page when `minHealthChange` was added instead of a 10th row**.
- *
- * <h2>Labels</h2>
- * Every label is a translation key looked up in `gui.simple_tweaks.config.*`. Those keys are **not** in
- * the 1.12.2 `.lang` files (the config screen only exists in this port), so they are hand-written in
- * `assets/simple_tweaks/lang/{en_us,zh_cn}.json` alongside every enchantment name and description. Those
- * two files are the source of truth — no generator writes them.
- *
- * <h2>Persistence</h2>
- * Every widget writes through [SimpleTweaksConfig.save] immediately, so a change survives a crash and
- * closing the screen needs no bookkeeping. `clearAndInit()` is then called to rebuild the widgets so
- * the labels and values reflect the new state — cheap, and it removes any chance of a stale label.
+ * Every widget writes through [SimpleTweaksConfig.save] immediately; [clearAndInit] then rebuilds the
+ * widgets so labels and clamped values reflect what was stored.
  */
 class SimpleTweaksConfigScreen(private val parent: Screen?) :
     Screen(Text.literal("FireFly's Simple Tweaks")) {
 
     private companion object {
-        const val ROW_H = 20
-        const val ROW_W = 260
-        const val LABEL_W = 150
-        const val FIELD_W = 90
-        /** Height of the page-tab strip under the title. */
-        const val TABS_H = 18
-        const val TOP = 48
-        const val PAGES = 7
         const val KEY_PREFIX = "gui.simple_tweaks.config."
+        const val ROW_H = 18
+        const val FIELD_W = 86
+        const val SIDEBAR_X = 10
+        const val SIDEBAR_W = 88
+        const val SIDEBAR_TOP = 30
+        const val SIDEBAR_ROW_H = 20
+        const val PANEL_GAP = 8
+        const val PANEL_TOP = 22
+
+        val CATEGORIES = listOf(
+            "section.general",
+            "section.damage",
+            "section.mob",
+            "section.mobInfo",
+            "section.hud",
+            "section.movement",
+        )
 
         fun key(name: String): Text = Text.translatable(KEY_PREFIX + name)
     }
 
-    private var page = 0
+    private var category = 0
+    private var scroll = 0
+
+    private var panelX = 0
+    private var panelR = 0
+    private var rowsTop = 0
+    private var rowsBottom = 0
+
+    /** Last-built rows: label plus the y it was drawn at, so [render] can stripe and truncate them. */
+    private data class DrawnRow(val label: Text, val y: Int)
+
+    private val drawn = mutableListOf<DrawnRow>()
+
+    /** One option: its label is drawn by [render], its control is a widget created at a given y. */
+    private class Option(val label: Text, val widget: (Int) -> ClickableWidget)
+
+    /** Options of the current category, rebuilt on [init] so render and wheel input share one list. */
+    private var options: List<Option> = emptyList()
+
+    private fun controlX(): Int = panelR - 6 - FIELD_W
+
+    private fun boolOption(name: String, get: () -> Boolean, set: (Boolean) -> Unit): Option =
+        Option(key(name)) { y ->
+            val on = get()
+            ButtonWidget.builder(
+                Text.translatable(KEY_PREFIX + if (on) "on" else "off")
+                    .formatted(if (on) Formatting.GREEN else Formatting.DARK_GRAY),
+            ) {
+                set(!get())
+                SimpleTweaksConfig.save()
+                clearAndInit()
+            }.dimensions(controlX(), y + 1, FIELD_W, ROW_H - 4).build()
+        }
 
     /**
-     * A row's label, drawn by [render]; the control is a widget placed on the same grid.
-     *
-     * Toggles and numbers share this so both columns line up. Before `build=cleanup45` a toggle was a
-     * full-width button with its label inside, while a number was a text field — so the two never shared a
-     * column, and a long toggle label pushed the control off the right edge.
+     * Numeric option as a text field: typing reaches any value inside [ConfigBounds], which clicking
+     * +/- could not. Applies live and clamps; a partial entry (`-`, `.`) parses to null and is left
+     * alone so the caret does not jump.
      */
-    private data class LabelRow(val label: Text, val y: Int)
+    private fun numOption(
+        name: String,
+        get: () -> Double,
+        set: (Double) -> Unit,
+        min: Double,
+        max: Double,
+        raw: (Double) -> String = { value ->
+            if (value == value.toInt().toDouble()) value.toInt().toString()
+            else String.format(java.util.Locale.ROOT, "%.2f", value)
+        },
+    ): Option = Option(key(name)) { y ->
+        val field = TextFieldWidget(
+            this.textRenderer,
+            controlX(),
+            y + 1,
+            FIELD_W,
+            ROW_H - 4,
+            key(name),
+        ).apply {
+            setMaxLength(12)
+            text = raw(get())
+            setChangedListener { input ->
+                val parsed = input.trim().replace(',', '.').toDoubleOrNull() ?: return@setChangedListener
+                if (!parsed.isFinite()) return@setChangedListener
+                set(parsed.coerceIn(min, max))
+                SimpleTweaksConfig.save()
+            }
+        }
+        field.setTooltip(Tooltip.of(Text.translatable(KEY_PREFIX + "range", raw(min), raw(max))))
+        field
+    }
 
-    private val rows = mutableListOf<LabelRow>()
+    /** A row that opens another screen instead of holding a value. */
+    private fun buttonOption(name: String, widget: (Int) -> ClickableWidget): Option =
+        Option(key(name)) { y -> widget(y) }
+
+    private fun bool(name: String, get: () -> Boolean, set: (Boolean) -> Unit) = boolOption(name, get, set)
+
+    private fun optionsOf(category: Int): List<Option> = when (category) {
+        0 -> listOf(
+            bool("cancelVanillaDamageIndicator", { GeneralConfig.cancelVanillaDamageIndicator }) {
+                GeneralConfig.cancelVanillaDamageIndicator = it
+            },
+            bool("disableAnvilCostLimit", { GeneralConfig.disableAnvilCostLimit }) {
+                GeneralConfig.disableAnvilCostLimit = it
+            },
+            numOption(
+                "maxAnvilCost", { GeneralConfig.maxAnvilCost.toDouble() },
+                { GeneralConfig.maxAnvilCost = it.toInt() },
+                ConfigBounds.ANVIL_COST.first.toDouble(), ConfigBounds.ANVIL_COST.last.toDouble(),
+            ),
+            bool("disableEnchantmentTableLimit", { GeneralConfig.disableEnchantmentTableLimit }) {
+                GeneralConfig.disableEnchantmentTableLimit = it
+            },
+            numOption(
+                "maxEnchantmentPower", { GeneralConfig.maxEnchantmentPower.toDouble() },
+                { GeneralConfig.maxEnchantmentPower = it.toInt() },
+                ConfigBounds.ENCHANT_POWER.first.toDouble(), ConfigBounds.ENCHANT_POWER.last.toDouble(),
+            ),
+            bool("enabledEnchantmentColor", { GeneralConfig.enabledEnchantmentColor }) {
+                GeneralConfig.enabledEnchantmentColor = it
+            },
+            bool("enabledSpecialParticles", { GeneralConfig.enabledSpecialParticles }) {
+                GeneralConfig.enabledSpecialParticles = it
+            },
+            bool("enableSwordBlocking", { GeneralConfig.enableSwordBlocking }) {
+                GeneralConfig.enableSwordBlocking = it
+            },
+        )
+
+        1 -> listOf(
+            bool("damageIndicator.enabled", { DamageIndicatorConfig.enabled }) {
+                DamageIndicatorConfig.enabled = it
+            },
+            bool("damageIndicator.splitElemental", { DamageIndicatorConfig.splitElemental }) {
+                DamageIndicatorConfig.splitElemental = it
+            },
+            numOption(
+                "damageIndicator.minHealthChange", { DamageIndicatorConfig.minHealthChange },
+                { DamageIndicatorConfig.minHealthChange = it },
+                ConfigBounds.DAMAGE_MIN_HEALTH_CHANGE.start, ConfigBounds.DAMAGE_MIN_HEALTH_CHANGE.endInclusive,
+                raw = {
+                    if (it == it.toInt().toDouble()) it.toInt().toString()
+                    else String.format(java.util.Locale.ROOT, "%.1f", it)
+                },
+            ),
+            numOption(
+                "damageIndicator.duration", { DamageIndicatorConfig.duration.toDouble() },
+                { DamageIndicatorConfig.duration = it.toInt() },
+                ConfigBounds.DAMAGE_DURATION.first.toDouble(), ConfigBounds.DAMAGE_DURATION.last.toDouble(),
+            ),
+            numOption(
+                "damageIndicator.riseDuration", { DamageIndicatorConfig.riseDuration.toDouble() },
+                { DamageIndicatorConfig.riseDuration = it.toInt() },
+                ConfigBounds.DAMAGE_RISE.first.toDouble(), ConfigBounds.DAMAGE_RISE.last.toDouble(),
+            ),
+            numOption(
+                "damageIndicator.maxDistance", { DamageIndicatorConfig.maxDistance.toDouble() },
+                { DamageIndicatorConfig.maxDistance = it.toInt() },
+                ConfigBounds.DAMAGE_DISTANCE.first.toDouble(), ConfigBounds.DAMAGE_DISTANCE.last.toDouble(),
+            ),
+            numOption(
+                "damageIndicator.scale", { DamageIndicatorConfig.scale },
+                { DamageIndicatorConfig.scale = it },
+                ConfigBounds.DAMAGE_SCALE.start, ConfigBounds.DAMAGE_SCALE.endInclusive,
+                raw = { String.format(java.util.Locale.ROOT, "%.1f", it) },
+            ),
+            numOption(
+                "damageIndicator.yStartFactor", { DamageIndicatorConfig.yStartFactor },
+                { DamageIndicatorConfig.yStartFactor = it },
+                ConfigBounds.DAMAGE_Y_START.start, ConfigBounds.DAMAGE_Y_START.endInclusive,
+                raw = { String.format(java.util.Locale.ROOT, "%.1f", it) },
+            ),
+            bool("damageIndicator.symbol", { DamageIndicatorConfig.symbol }) {
+                DamageIndicatorConfig.symbol = it
+            },
+            bool("damageIndicator.percentageMode", { DamageIndicatorConfig.percentageMode }) {
+                DamageIndicatorConfig.percentageMode = it
+            },
+            bool("damageIndicator.showShadow", { DamageIndicatorConfig.showShadow }) {
+                DamageIndicatorConfig.showShadow = it
+            },
+            bool("damageIndicator.compactNumbers", { DamageIndicatorConfig.compactNumbers }) {
+                DamageIndicatorConfig.compactNumbers = it
+            },
+        )
+
+        2 -> listOf(
+            bool("mobEnhancement.enabled", { MobEnhancementConfig.enabled }) {
+                MobEnhancementConfig.enabled = it
+            },
+            bool("mobEnhancement.enchantmentsEnabled", { MobEnhancementConfig.enchantmentsEnabled }) {
+                MobEnhancementConfig.enchantmentsEnabled = it
+            },
+            bool("mobEnhancement.levelsEnabled", { MobEnhancementConfig.levelsEnabled }) {
+                MobEnhancementConfig.levelsEnabled = it
+            },
+            bool("mobEnhancement.elementsEnabled", { MobEnhancementConfig.elementsEnabled }) {
+                MobEnhancementConfig.elementsEnabled = it
+            },
+            bool("mobEnhancement.affixesEnabled", { MobEnhancementConfig.affixesEnabled }) {
+                MobEnhancementConfig.affixesEnabled = it
+            },
+            bool("mobEnhancement.bossEnabled", { MobEnhancementConfig.bossEnabled }) {
+                MobEnhancementConfig.bossEnabled = it
+            },
+            numOption(
+                "mobEnhancement.bossChancePercent", { MobEnhancementConfig.bossChancePercent.toDouble() },
+                { MobEnhancementConfig.bossChancePercent = it.toInt() },
+                ConfigBounds.BOSS_CHANCE_PERCENT.first.toDouble(), ConfigBounds.BOSS_CHANCE_PERCENT.last.toDouble(),
+            ),
+            numOption(
+                "mobEnhancement.bossChunks", { MobEnhancementConfig.bossChunks.toDouble() },
+                { MobEnhancementConfig.bossChunks = it.toInt() },
+                ConfigBounds.BOSS_CHUNKS.first.toDouble(), ConfigBounds.BOSS_CHUNKS.last.toDouble(),
+            ),
+            bool("mobEnhancement.regenEnabled", { MobEnhancementConfig.regenEnabled }) {
+                MobEnhancementConfig.regenEnabled = it
+            },
+            numOption(
+                "mobEnhancement.levelUpOnHitPlayer", { MobEnhancementConfig.levelUpOnHitPlayer.toDouble() },
+                { MobEnhancementConfig.levelUpOnHitPlayer = it.toInt() },
+                ConfigBounds.LEVEL_UP_PERCENT.first.toDouble(), ConfigBounds.LEVEL_UP_PERCENT.last.toDouble(),
+            ),
+            numOption(
+                "mobEnhancement.levelUpOnKill", { MobEnhancementConfig.levelUpOnKill.toDouble() },
+                { MobEnhancementConfig.levelUpOnKill = it.toInt() },
+                ConfigBounds.LEVEL_UP_PERCENT.first.toDouble(), ConfigBounds.LEVEL_UP_PERCENT.last.toDouble(),
+            ),
+            numOption(
+                "mobEnhancement.levelUpWhenHurt", { MobEnhancementConfig.levelUpWhenHurt.toDouble() },
+                { MobEnhancementConfig.levelUpWhenHurt = it.toInt() },
+                ConfigBounds.LEVEL_UP_PERCENT.first.toDouble(), ConfigBounds.LEVEL_UP_PERCENT.last.toDouble(),
+            ),
+            numOption(
+                "mobEnhancement.regenPercent", { MobEnhancementConfig.regenPercent.toDouble() },
+                { MobEnhancementConfig.regenPercent = it.toInt() },
+                ConfigBounds.MOB_REGEN_PERCENT.first.toDouble(), ConfigBounds.MOB_REGEN_PERCENT.last.toDouble(),
+            ),
+        )
+
+        3 -> listOf(
+            bool("mobInfoBar.enabled", { MobInfoBarConfig.enabled }) {
+                MobInfoBarConfig.enabled = it
+            },
+            buttonOption("mobInfoBar.hpText") { y ->
+                ButtonWidget.builder(key("mobInfoBar.hpText." + MobInfoBarConfig.hpText.name.lowercase())) {
+                    MobInfoBarConfig.hpText = when (MobInfoBarConfig.hpText) {
+                        MobInfoBarConfig.HpText.NONE -> MobInfoBarConfig.HpText.ABSOLUTE
+                        MobInfoBarConfig.HpText.ABSOLUTE -> MobInfoBarConfig.HpText.PERCENT
+                        MobInfoBarConfig.HpText.PERCENT -> MobInfoBarConfig.HpText.NONE
+                    }
+                    SimpleTweaksConfig.save()
+                    clearAndInit()
+                }.dimensions(controlX(), y + 1, FIELD_W, ROW_H - 4).build()
+            },
+            bool("mobInfoBar.showArmor", { MobInfoBarConfig.showArmor }) {
+                MobInfoBarConfig.showArmor = it
+            },
+            bool("mobInfoBar.showPlayers", { MobInfoBarConfig.showPlayers }) {
+                MobInfoBarConfig.showPlayers = it
+            },
+            bool("mobInfoBar.showElementAura", { MobInfoBarConfig.showElementAura }) {
+                MobInfoBarConfig.showElementAura = it
+            },
+            bool("mobInfoBar.showMobTraits", { MobInfoBarConfig.showMobTraits }) {
+                MobInfoBarConfig.showMobTraits = it
+            },
+            bool("mobInfoBar.hideVanillaName", { MobInfoBarConfig.hideVanillaName }) {
+                MobInfoBarConfig.hideVanillaName = it
+            },
+            numOption(
+                "mobInfoBar.backgroundOpacity", { MobInfoBarConfig.backgroundOpacity.toDouble() },
+                { MobInfoBarConfig.backgroundOpacity = it.toInt().coerceIn(ConfigBounds.MOB_INFO_BACKGROUND) },
+                ConfigBounds.MOB_INFO_BACKGROUND.first.toDouble(), ConfigBounds.MOB_INFO_BACKGROUND.last.toDouble(),
+            ),
+            numOption(
+                "mobInfoBar.maxDistance", { MobInfoBarConfig.maxDistance },
+                { MobInfoBarConfig.maxDistance = it },
+                ConfigBounds.MOB_INFO_DISTANCE.start, ConfigBounds.MOB_INFO_DISTANCE.endInclusive,
+                raw = { String.format(java.util.Locale.ROOT, "%.0f", it) },
+            ),
+            numOption(
+                "mobInfoBar.scalePercent", { MobInfoBarConfig.scalePercent.toDouble() },
+                { MobInfoBarConfig.scalePercent = it.toInt().coerceIn(ConfigBounds.MOB_INFO_SCALE_PERCENT) },
+                ConfigBounds.MOB_INFO_SCALE_PERCENT.first.toDouble(), ConfigBounds.MOB_INFO_SCALE_PERCENT.last.toDouble(),
+                raw = { it.toInt().toString() },
+            ),
+        )
+
+        4 -> listOf(
+            bool("barHealthHud", { GeneralConfig.barHealthHud }) {
+                GeneralConfig.barHealthHud = it
+            },
+            numOption(
+                "barDecimalPlaces", { GeneralConfig.barDecimalPlaces.toDouble() },
+                { GeneralConfig.barDecimalPlaces = it.toInt().coerceIn(ConfigBounds.BAR_DECIMALS) },
+                ConfigBounds.BAR_DECIMALS.first.toDouble(), ConfigBounds.BAR_DECIMALS.last.toDouble(),
+                raw = { it.toInt().toString() },
+            ),
+            bool("barCompactNumbers", { GeneralConfig.barCompactNumbers }) {
+                GeneralConfig.barCompactNumbers = it
+            },
+            bool("compactScientific", { GeneralConfig.compactScientific }) {
+                GeneralConfig.compactScientific = it
+            },
+            bool("debugLogging", { GeneralConfig.debugLogging }) {
+                GeneralConfig.debugLogging = it
+            },
+            buttonOption("attributeCaps") { y ->
+                ButtonWidget.builder(key("attributeCaps.open")) {
+                    client?.setScreen(AttributeCapsScreen(this))
+                }.dimensions(controlX(), y + 1, FIELD_W, ROW_H - 4).build()
+            },
+        )
+
+        else -> listOf(
+            bool("autoSprintEnabled", { GeneralConfig.autoSprintEnabled }) {
+                GeneralConfig.autoSprintEnabled = it
+            },
+            bool("autoSprintOmniSprint", { GeneralConfig.autoSprintOmniSprint }) {
+                GeneralConfig.autoSprintOmniSprint = it
+            },
+        )
+    }
+
+    private fun visibleRows(): Int =
+        ((rowsBottom - rowsTop) / ROW_H).coerceAtLeast(1)
 
     override fun init() {
-        rows.clear()
-        val x0 = this.width / 2 - ROW_W / 2
-        var y = TOP
+        drawn.clear()
+        panelX = SIDEBAR_X + SIDEBAR_W + PANEL_GAP
+        panelR = this.width - 10
+        rowsTop = PANEL_TOP + 26
+        // Leaves room for the hint line, which is drawn inside the panel below the last row.
+        rowsBottom = this.height - 62
 
-        fun boolRow(name: String, get: () -> Boolean, set: (Boolean) -> Unit) {
-            val on = get()
-            val state = Text.translatable(KEY_PREFIX + if (on) "on" else "off")
-                .formatted(if (on) Formatting.GREEN else Formatting.DARK_GRAY)
-            addDrawableChild(
-                ButtonWidget.builder(state) {
-                    set(!get())
-                    SimpleTweaksConfig.save()
+        options = optionsOf(category)
+        val visible = visibleRows()
+        scroll = scroll.coerceIn(0, (options.size - visible).coerceAtLeast(0))
+
+        // Category column. The open category is left inactive: it reads as "you are here" without a
+        // separate highlight having to fight the button background.
+        for ((index, name) in CATEGORIES.withIndex()) {
+            val button = ButtonWidget.builder(key(name)) {
+                if (category != index) {
+                    category = index
+                    scroll = 0
                     clearAndInit()
-                }.dimensions(x0 + ROW_W - FIELD_W, y + 1, FIELD_W, ROW_H - 6).build()
-            )
-            rows.add(LabelRow(Text.translatable(KEY_PREFIX + name), y))
-            y += ROW_H
+                }
+            }.dimensions(SIDEBAR_X, SIDEBAR_TOP + index * SIDEBAR_ROW_H, SIDEBAR_W, SIDEBAR_ROW_H - 2).build()
+            button.active = index != category
+            addDrawableChild(button)
         }
 
-        /**
-         * A numeric option as an **editable text field**.
-         *
-         * ## Why not the old [-] / [+] pair
-         * Clicking was the only way to change a value, so every ceiling had to be reachable by clicking —
-         * which is why the old ranges stopped at 500 ticks and a scale of 10. Typing removes that link: the
-         * range is now whatever [ConfigBounds] says, and 1500 is two keystrokes instead of 149 clicks.
-         *
-         * ## Behaviour
-         * - Applies live, clamped to `min..max`, and saves on every accepted keystroke. A partial entry like
-         *   `-` or `.` parses to null and is neither applied nor rewritten, so the cursor never jumps.
-         * - Text is rebuilt from [raw] whenever the widgets are recreated (page switch, screen open), which
-         *   makes a clamped value visible as the value that was actually stored.
-         *
-         * `step` stays in the signature so the call sites did not need rewriting; keyboard entry has no step.
-         */
-        fun numRow(
-            name: String,
-            get: () -> Double,
-            set: (Double) -> Unit,
-            @Suppress("UNUSED_PARAMETER") step: Double,
-            min: Double,
-            max: Double,
-            fmt: (Double) -> Text,
-            raw: (Double) -> String = { value ->
-                if (value == value.toInt().toDouble()) value.toInt().toString()
-                else String.format(java.util.Locale.ROOT, "%.2f", value)
-            },
-        ) {
-            val fieldW = FIELD_W
-            val field = TextFieldWidget(
-                this.textRenderer,
-                x0 + ROW_W - fieldW,
-                y + 1,
-                fieldW,
-                ROW_H - 6,
-                key(name),
-            ).apply {
-                setMaxLength(12)
-                text = raw(get())
-                setChangedListener { input ->
-                    val parsed = input.trim().replace(',', '.').toDoubleOrNull() ?: return@setChangedListener
-                    if (!parsed.isFinite()) return@setChangedListener
-                    set(parsed.coerceIn(min, max))
-                    SimpleTweaksConfig.save()
-                }
-            }
-            // The range used to be discoverable only by hitting the clamp, which reads as a bug. A tooltip
-            // shows both ends, and it is generated from the same values the clamp uses.
-            field.setTooltip(
-                Tooltip.of(
-                    Text.translatable(
-                        KEY_PREFIX + "range",
-                        raw(min),
-                        raw(max),
-                    ),
-                ),
-            )
-            addDrawableChild(field)
-            rows.add(LabelRow(key(name), y))
-            y += ROW_H
+        val last = min(options.size, scroll + visible)
+        for (index in scroll until last) {
+            val y = rowsTop + (index - scroll) * ROW_H
+            val option = options[index]
+            addDrawableChild(option.widget(y))
+            drawn.add(DrawnRow(option.label, y))
         }
 
-        when (page) {
-            0 -> {
-                boolRow("cancelVanillaDamageIndicator", { GeneralConfig.cancelVanillaDamageIndicator }) {
-                    GeneralConfig.cancelVanillaDamageIndicator = it
-                }
-                boolRow("disableAnvilCostLimit", { GeneralConfig.disableAnvilCostLimit }) {
-                    GeneralConfig.disableAnvilCostLimit = it
-                }
-                numRow(
-                    "maxAnvilCost", { GeneralConfig.maxAnvilCost.toDouble() },
-                    { GeneralConfig.maxAnvilCost = it.toInt() },
-                    step = 0.0, min = ConfigBounds.ANVIL_COST.first.toDouble(), max = ConfigBounds.ANVIL_COST.last.toDouble(),
-                    fmt = {
-                        if (it >= Int.MAX_VALUE.toDouble()) key("unlimited")
-                        else Text.literal(it.toInt().toString())
-                    },
-                )
-                boolRow("disableEnchantmentTableLimit", { GeneralConfig.disableEnchantmentTableLimit }) {
-                    GeneralConfig.disableEnchantmentTableLimit = it
-                }
-                numRow(
-                    "maxEnchantmentPower", { GeneralConfig.maxEnchantmentPower.toDouble() },
-                    { GeneralConfig.maxEnchantmentPower = it.toInt() },
-                    step = 0.0, min = ConfigBounds.ENCHANT_POWER.first.toDouble(), max = ConfigBounds.ENCHANT_POWER.last.toDouble(),
-                    fmt = { Text.literal(it.toInt().toString()) },
-                )
-                boolRow("enabledEnchantmentColor", { GeneralConfig.enabledEnchantmentColor }) {
-                    GeneralConfig.enabledEnchantmentColor = it
-                }
-                boolRow("enabledSpecialParticles", { GeneralConfig.enabledSpecialParticles }) {
-                    GeneralConfig.enabledSpecialParticles = it
-                }
-                boolRow("enableSwordBlocking", { GeneralConfig.enableSwordBlocking }) {
-                    GeneralConfig.enableSwordBlocking = it
-                }
-            }
-
-            5 -> {
-                // HUD page: the bar options moved here when `barCompactNumbers` made the general page
-                // 11 rows, which overlapped the footer at a 240 px logical height.
-                boolRow("barHealthHud", { GeneralConfig.barHealthHud }) {
-                    GeneralConfig.barHealthHud = it
-                }
-                numRow(
-                    "barDecimalPlaces", { GeneralConfig.barDecimalPlaces.toDouble() },
-                    { GeneralConfig.barDecimalPlaces = it.toInt().coerceIn(ConfigBounds.BAR_DECIMALS) },
-                    step = 0.0, min = ConfigBounds.BAR_DECIMALS.first.toDouble(), max = ConfigBounds.BAR_DECIMALS.last.toDouble(),
-                    fmt = { Text.literal(it.toInt().toString()) },
-                )
-                boolRow("debugLogging", { GeneralConfig.debugLogging }) {
-                    GeneralConfig.debugLogging = it
-                }
-            boolRow("barCompactNumbers", { GeneralConfig.barCompactNumbers }) {
-                    GeneralConfig.barCompactNumbers = it
-                }
-                boolRow("compactScientific", { GeneralConfig.compactScientific }) {
-                    GeneralConfig.compactScientific = it
-                }
-                // The attribute bounds are a list of their own (one row per attribute), so this row is a
-                // door rather than a field.
-                addDrawableChild(
-                    ButtonWidget.builder(key("attributeCaps.open")) {
-                        client?.setScreen(AttributeCapsScreen(this))
-                    }.dimensions(x0 + ROW_W - FIELD_W, y + 1, FIELD_W, ROW_H - 6).build(),
-                )
-                rows.add(LabelRow(key("attributeCaps"), y))
-                y += ROW_H
-            }
-
-            1 -> {
-                boolRow("damageIndicator.enabled", { DamageIndicatorConfig.enabled }) {
-                    DamageIndicatorConfig.enabled = it
-                }
-                // Split display sits next to the other indicator behaviour switches rather than on a
-                // page of its own; page 1 goes from 6 to 7 rows, still inside the 9-row limit.
-                boolRow("damageIndicator.splitElemental", { DamageIndicatorConfig.splitElemental }) {
-                    DamageIndicatorConfig.splitElemental = it
-                }
-                numRow(
-                    "damageIndicator.minHealthChange", { DamageIndicatorConfig.minHealthChange },
-                    { DamageIndicatorConfig.minHealthChange = it },
-                    step = 0.0, min = ConfigBounds.DAMAGE_MIN_HEALTH_CHANGE.start, max = ConfigBounds.DAMAGE_MIN_HEALTH_CHANGE.endInclusive,
-                    fmt = {
-                        if (it == it.toInt().toDouble()) Text.literal(it.toInt().toString())
-                        else Text.literal(String.format(java.util.Locale.ROOT, "%.1f", it))
-                    },
-                )
-                boolRow("damageIndicator.symbol", { DamageIndicatorConfig.symbol }) {
-                    DamageIndicatorConfig.symbol = it
-                }
-                boolRow("damageIndicator.percentageMode", { DamageIndicatorConfig.percentageMode }) {
-                    DamageIndicatorConfig.percentageMode = it
-                }
-                boolRow("damageIndicator.showShadow", { DamageIndicatorConfig.showShadow }) {
-                    DamageIndicatorConfig.showShadow = it
-                }
-                boolRow("damageIndicator.compactNumbers", { DamageIndicatorConfig.compactNumbers }) {
-                    DamageIndicatorConfig.compactNumbers = it
-                }
-                numRow(
-                    "damageIndicator.duration", { DamageIndicatorConfig.duration.toDouble() },
-                    { DamageIndicatorConfig.duration = it.toInt() },
-                    step = 0.0, min = ConfigBounds.DAMAGE_DURATION.first.toDouble(), max = ConfigBounds.DAMAGE_DURATION.last.toDouble(),
-                    fmt = { Text.literal(it.toInt().toString()) },
-                )
-            }
-
-            2 -> {
-                // Second damage-indicator page: the layout options, split off so no page exceeds
-                // 9 rows (a 10th row would overlap the footer buttons at the smallest GUI scales).
-                numRow(
-                    "damageIndicator.riseDuration", { DamageIndicatorConfig.riseDuration.toDouble() },
-                    { DamageIndicatorConfig.riseDuration = it.toInt() },
-                    step = 0.0, min = ConfigBounds.DAMAGE_RISE.first.toDouble(), max = ConfigBounds.DAMAGE_RISE.last.toDouble(),
-                    fmt = { Text.literal(it.toInt().toString()) },
-                )
-                numRow(
-                    "damageIndicator.maxDistance", { DamageIndicatorConfig.maxDistance.toDouble() },
-                    { DamageIndicatorConfig.maxDistance = it.toInt() },
-                    step = 0.0, min = ConfigBounds.DAMAGE_DISTANCE.first.toDouble(), max = ConfigBounds.DAMAGE_DISTANCE.last.toDouble(),
-                    fmt = { Text.literal(it.toInt().toString()) },
-                )
-                numRow(
-                    "damageIndicator.scale", { DamageIndicatorConfig.scale },
-                    { DamageIndicatorConfig.scale = it },
-                    step = 0.0, min = ConfigBounds.DAMAGE_SCALE.start, max = ConfigBounds.DAMAGE_SCALE.endInclusive,
-                    fmt = { Text.literal(String.format(java.util.Locale.ROOT, "%.1f", it)) },
-                )
-                numRow(
-                    "damageIndicator.yStartFactor", { DamageIndicatorConfig.yStartFactor },
-                    { DamageIndicatorConfig.yStartFactor = it },
-                    step = 0.0, min = ConfigBounds.DAMAGE_Y_START.start, max = ConfigBounds.DAMAGE_Y_START.endInclusive,
-                    fmt = { Text.literal(String.format(java.util.Locale.ROOT, "%.1f", it)) },
-                )
-            }
-
-            3 -> {
-                // Mob enhancement. Its own page so the four existing pages keep their row counts (the
-                // 9-row limit is what keeps the screen inside a 240 px logical height).
-                boolRow("mobEnhancement.enabled", { MobEnhancementConfig.enabled }) {
-                    MobEnhancementConfig.enabled = it
-                }
-                boolRow("mobEnhancement.enchantmentsEnabled", { MobEnhancementConfig.enchantmentsEnabled }) {
-                    MobEnhancementConfig.enchantmentsEnabled = it
-                }
-                boolRow("mobEnhancement.levelsEnabled", { MobEnhancementConfig.levelsEnabled }) {
-                    MobEnhancementConfig.levelsEnabled = it
-                }
-                boolRow("mobEnhancement.elementsEnabled", { MobEnhancementConfig.elementsEnabled }) {
-                    MobEnhancementConfig.elementsEnabled = it
-                }
-                numRow(
-                    "mobEnhancement.levelUpOnHitPlayer",
-                    { MobEnhancementConfig.levelUpOnHitPlayer.toDouble() },
-                    { MobEnhancementConfig.levelUpOnHitPlayer = it.toInt() },
-                    step = 1.0,
-                    min = ConfigBounds.LEVEL_UP_PERCENT.first.toDouble(),
-                    max = ConfigBounds.LEVEL_UP_PERCENT.last.toDouble(),
-                    fmt = { Text.literal(it.toInt().toString()) },
-                )
-                numRow(
-                    "mobEnhancement.levelUpOnKill",
-                    { MobEnhancementConfig.levelUpOnKill.toDouble() },
-                    { MobEnhancementConfig.levelUpOnKill = it.toInt() },
-                    step = 1.0,
-                    min = ConfigBounds.LEVEL_UP_PERCENT.first.toDouble(),
-                    max = ConfigBounds.LEVEL_UP_PERCENT.last.toDouble(),
-                    fmt = { Text.literal(it.toInt().toString()) },
-                )
-                numRow(
-                    "mobEnhancement.levelUpWhenHurt",
-                    { MobEnhancementConfig.levelUpWhenHurt.toDouble() },
-                    { MobEnhancementConfig.levelUpWhenHurt = it.toInt() },
-                    step = 1.0,
-                    min = ConfigBounds.LEVEL_UP_PERCENT.first.toDouble(),
-                    max = ConfigBounds.LEVEL_UP_PERCENT.last.toDouble(),
-                    fmt = { Text.literal(it.toInt().toString()) },
-                )
-                boolRow("mobEnhancement.regenEnabled", { MobEnhancementConfig.regenEnabled }) {
-                    MobEnhancementConfig.regenEnabled = it
-                }
-                numRow(
-                    "mobEnhancement.regenPercent",
-                    { MobEnhancementConfig.regenPercent.toDouble() },
-                    { MobEnhancementConfig.regenPercent = it.toInt() },
-                    step = 1.0,
-                    min = ConfigBounds.MOB_REGEN_PERCENT.first.toDouble(),
-                    max = ConfigBounds.MOB_REGEN_PERCENT.last.toDouble(),
-                    fmt = { Text.literal(it.toInt().toString()) },
-                )
-            }
-
-            4 -> {
-                // AutoSprint module. On its own page so every page stays at 9 rows or fewer, which is
-                // what keeps the screen inside a 240 px logical height.
-                boolRow("autoSprintEnabled", { GeneralConfig.autoSprintEnabled }) {
-                    GeneralConfig.autoSprintEnabled = it
-                }
-                boolRow("autoSprintOmniSprint", { GeneralConfig.autoSprintOmniSprint }) {
-                    GeneralConfig.autoSprintOmniSprint = it
-                }
-            }
-
-            6 -> {
-                boolRow("mobInfoBar.enabled", { MobInfoBarConfig.enabled }) {
-                    MobInfoBarConfig.enabled = it
-                }
-                // Three states do not fit a toggle, so the button cycles and prints the current one.
-                val hpText = MobInfoBarConfig.hpText
-                addDrawableChild(
-                    ButtonWidget.builder(key("mobInfoBar.hpText." + hpText.name.lowercase())) {
-                        MobInfoBarConfig.hpText = when (MobInfoBarConfig.hpText) {
-                            MobInfoBarConfig.HpText.NONE -> MobInfoBarConfig.HpText.ABSOLUTE
-                            MobInfoBarConfig.HpText.ABSOLUTE -> MobInfoBarConfig.HpText.PERCENT
-                            MobInfoBarConfig.HpText.PERCENT -> MobInfoBarConfig.HpText.NONE
-                        }
-                        SimpleTweaksConfig.save()
-                        clearAndInit()
-                    }.dimensions(x0 + ROW_W - FIELD_W, y + 1, FIELD_W, ROW_H - 6).build(),
-                )
-                rows.add(LabelRow(key("mobInfoBar.hpText"), y))
-                y += ROW_H
-                boolRow("mobInfoBar.showArmor", { MobInfoBarConfig.showArmor }) {
-                    MobInfoBarConfig.showArmor = it
-                }
-                boolRow("mobInfoBar.showPlayers", { MobInfoBarConfig.showPlayers }) {
-                    MobInfoBarConfig.showPlayers = it
-                }
-                boolRow("mobInfoBar.showElementAura", { MobInfoBarConfig.showElementAura }) {
-                    MobInfoBarConfig.showElementAura = it
-                }
-                boolRow("mobInfoBar.hideVanillaName", { MobInfoBarConfig.hideVanillaName }) {
-                    MobInfoBarConfig.hideVanillaName = it
-                }
-                numRow(
-                    "mobInfoBar.backgroundOpacity", { MobInfoBarConfig.backgroundOpacity.toDouble() },
-                    { MobInfoBarConfig.backgroundOpacity = it.toInt().coerceIn(ConfigBounds.MOB_INFO_BACKGROUND) },
-                    step = 5.0,
-                    min = ConfigBounds.MOB_INFO_BACKGROUND.first.toDouble(),
-                    max = ConfigBounds.MOB_INFO_BACKGROUND.last.toDouble(),
-                    fmt = { Text.literal(it.toInt().toString()) },
-                )
-                numRow(
-                    "mobInfoBar.maxDistance", { MobInfoBarConfig.maxDistance },
-                    { MobInfoBarConfig.maxDistance = it },
-                    step = 1.0,
-                    min = ConfigBounds.MOB_INFO_DISTANCE.start,
-                    max = ConfigBounds.MOB_INFO_DISTANCE.endInclusive,
-                    fmt = { Text.literal(String.format(java.util.Locale.ROOT, "%.0f", it)) },
-                )
-                numRow(
-                    "mobInfoBar.scalePercent", { MobInfoBarConfig.scalePercent.toDouble() },
-                    { MobInfoBarConfig.scalePercent = it.toInt().coerceIn(ConfigBounds.MOB_INFO_SCALE_PERCENT) },
-                    step = 5.0,
-                    min = ConfigBounds.MOB_INFO_SCALE_PERCENT.first.toDouble(),
-                    max = ConfigBounds.MOB_INFO_SCALE_PERCENT.last.toDouble(),
-                    fmt = { Text.literal(it.toInt().toString() + "%") },
-                )
-            }
-        }
-
-        // Page tabs: one click per page instead of cycling with "next page".
-        val tabW = 26
-        val tabsX = this.width / 2 - (PAGES * tabW + (PAGES - 1) * 2) / 2
-        for (index in 0 until PAGES) {
-            val selected = index == page
-            addDrawableChild(
-                ButtonWidget.builder(Text.literal((index + 1).toString())) {
-                    page = index
-                    clearAndInit()
-                }.dimensions(tabsX + index * (tabW + 2), 30, tabW, TABS_H - 4).build()
-            )
-            if (selected) selectedTab = index
-        }
-
-        val bottom = this.height - 28
-        addDrawableChild(
-            ButtonWidget.builder(key("next_page")) {
-                page = (page + 1) % PAGES
-                clearAndInit()
-            }.dimensions(this.width / 2 + 4, bottom, 106, ROW_H).build()
-        )
         addDrawableChild(
             ButtonWidget.builder(key("done")) { close() }
-                .dimensions(this.width / 2 - 110, bottom, 106, ROW_H).build()
+                .dimensions(this.width / 2 - 60, this.height - 30, 120, 20).build(),
         )
     }
 
-    /** Last-built tab index, so [render] can mark it without re-deriving it from widgets. */
-    private var selectedTab = 0
+    override fun renderBackground(context: DrawContext, mouseX: Int, mouseY: Int, delta: Float) {
+        super.renderBackground(context, mouseX, mouseY, delta)
+        val sidebarBottom = this.height - 36
+        context.fill(SIDEBAR_X - 4, SIDEBAR_TOP - 6, SIDEBAR_X + SIDEBAR_W + 4, sidebarBottom, 0x66000000.toInt())
+        context.fill(SIDEBAR_X - 4, SIDEBAR_TOP - 6, SIDEBAR_X - 3, sidebarBottom, 0x40FFFFFF)
+        context.fill(SIDEBAR_X + SIDEBAR_W + 3, SIDEBAR_TOP - 6, SIDEBAR_X + SIDEBAR_W + 4, sidebarBottom, 0x40FFFFFF)
+        context.fill(
+            SIDEBAR_X - 2, SIDEBAR_TOP + category * SIDEBAR_ROW_H,
+            SIDEBAR_X + SIDEBAR_W + 2, SIDEBAR_TOP + category * SIDEBAR_ROW_H + SIDEBAR_ROW_H - 2,
+            0x40FFFFFF,
+        )
 
-    /** Greedy truncation with an ellipsis, so a long label can never overlap the control on its right. */
-    private fun truncate(text: Text, maxWidth: Int): Text {
-        if (this.textRenderer.getWidth(text) <= maxWidth) return text
-        val ellipsis = "..."
-        val limit = maxWidth - this.textRenderer.getWidth(ellipsis)
-        val builder = StringBuilder()
-        for (ch in text.string) {
-            if (this.textRenderer.getWidth(builder.toString() + ch) > limit) break
-            builder.append(ch)
-        }
-        return Text.literal(builder.toString() + ellipsis)
-    }
-
-    private fun sectionName(): String = when (page) {
-        0 -> "section.general"
-        // Pages 1 and 2 are both the damage indicator (`build=cleanup26` split it in two); the page
-        // indicator in the header carries "N/5", so sharing the section title is unambiguous.
-        1, 2 -> "section.damage"
-        3 -> "section.mob"
-        4 -> "section.movement"
-        6 -> "section.mobInfo"
-        else -> "section.hud"
+        context.fill(panelX - 4, PANEL_TOP, panelR + 4, this.height - 36, 0x66000000.toInt())
+        context.fill(panelX - 4, PANEL_TOP, panelX - 3, this.height - 36, 0x40FFFFFF)
+        context.fill(panelR + 3, PANEL_TOP, panelR + 4, this.height - 36, 0x40FFFFFF)
     }
 
     override fun render(context: DrawContext, mouseX: Int, mouseY: Int, delta: Float) {
         super.render(context, mouseX, mouseY, delta)
 
-        // Header row: title on the left, section + page on the right. Both used to be stacked above the
-        // tab strip, where the centred page label sat exactly on top of the page buttons.
-        val headerLeft = this.width / 2 - ROW_W / 2
-        context.drawTextWithShadow(this.textRenderer, this.title, headerLeft, 16, 0xFFFFFF)
-        val pageText = Text.translatable("${KEY_PREFIX}page", key(sectionName()), page + 1, PAGES)
+        context.drawTextWithShadow(this.textRenderer, this.title, SIDEBAR_X, 12, 0xFFFFFF)
         context.drawTextWithShadow(
             this.textRenderer,
-            pageText,
-            headerLeft + ROW_W - this.textRenderer.getWidth(pageText),
-            16,
-            0xA0A0A0,
+            key(CATEGORIES[category]),
+            panelX, PANEL_TOP + 8, 0xFFD0D0,
         )
 
-        // Selected page tab gets an underline, so "which page am I on" does not rely on the small "N/5" text.
-        run {
-            val tabW = 26
-            val tabsX = this.width / 2 - (PAGES * tabW + (PAGES - 1) * 2) / 2
-            val x = tabsX + selectedTab * (tabW + 2)
-            context.fill(x, 30 + TABS_H - 4, x + tabW, 30 + TABS_H - 2, 0xFFFFFFFF.toInt())
-        }
-
-        // Rows: a panel behind them, alternating stripes for readability, a highlight on the hovered row,
-        // then the label (truncated so it can never run into the control on the right).
-        val left = this.width / 2 - ROW_W / 2
-        // Two pixels below the tab body (30 + TABS_H - 4) so the panel never clips the tab row's shadow.
-        val listTop = TOP - 2
-        val listBottom = rows.lastOrNull()?.let { it.y + ROW_H } ?: listTop
-        context.fill(left - 8, listTop, left + ROW_W + 8, listBottom, 0x66000000.toInt())
-        context.fill(left - 8, listTop, left - 7, listBottom, 0x40FFFFFF)
-        context.fill(left + ROW_W + 7, listTop, left + ROW_W + 8, listBottom, 0x40FFFFFF)
-
-        val hoveredY = rows.firstOrNull { mouseY >= it.y && mouseY < it.y + ROW_H }?.y
-        for (row in rows) {
-            if (row.y == hoveredY) {
-                context.fill(left - 8, row.y, left + ROW_W + 8, row.y + ROW_H - 1, 0x30FFFFFF)
+        // Rows: label on the left, control on the right (already placed by the widgets).
+        val hovered = drawn.firstOrNull { mouseY >= it.y && mouseY < it.y + ROW_H }?.y
+        for (row in drawn) {
+            if (row.y == hovered) {
+                context.fill(panelX - 4, row.y, panelR + 4, row.y + ROW_H - 1, 0x20FFFFFF)
             }
             context.drawTextWithShadow(
                 this.textRenderer,
-                truncate(row.label, LABEL_W),
-                left,
+                truncate(row.label, controlX() - panelX - 12),
+                panelX,
                 row.y + 5,
                 0xFFFFFF,
             )
+            context.fill(panelX - 4, row.y + ROW_H - 1, panelR + 4, row.y + ROW_H, 0x18FFFFFF)
         }
 
-        context.drawCenteredTextWithShadow(
-            this.textRenderer, key("save_hint"), this.width / 2, this.height - 40, 0x707070,
+        // Scrollbar: only when the category is taller than the panel, so its presence is informative.
+        val total = options.size
+        val visible = visibleRows()
+        if (total > visible) {
+            val trackTop = rowsTop
+            val trackH = visible * ROW_H
+            val thumbH = (trackH * visible / total).coerceAtLeast(8)
+            val maxScroll = (total - visible).coerceAtLeast(1)
+            val thumbY = trackTop + (trackH - thumbH) * scroll / maxScroll
+            context.fill(panelR - 2, trackTop, panelR, trackTop + trackH, 0x30FFFFFF)
+            context.fill(panelR - 2, thumbY, panelR, thumbY + thumbH, 0x90FFFFFF.toInt())
+        }
+
+        context.drawTextWithShadow(
+            this.textRenderer,
+            truncate(key("save_hint"), panelR - panelX),
+            panelX,
+            this.height - 52,
+            0x707070,
         )
     }
 
+    override fun mouseScrolled(
+        mouseX: Double, mouseY: Double, horizontalAmount: Double, verticalAmount: Double,
+    ): Boolean {
+        val total = options.size
+        val visible = visibleRows()
+        if (total <= visible) return super.mouseScrolled(mouseX, mouseY, horizontalAmount, verticalAmount)
+        if (verticalAmount != 0.0) {
+            val step = if (verticalAmount > 0) -1 else 1
+            scroll = (scroll + step).coerceIn(0, total - visible)
+            clearAndInit()
+            return true
+        }
+        return super.mouseScrolled(mouseX, mouseY, horizontalAmount, verticalAmount)
+    }
+
+    private fun truncate(text: Text, maxWidth: Int): Text {
+        if (this.textRenderer.getWidth(text) <= maxWidth) return text
+        val ellipsis = "..."
+        val limit = (maxWidth - this.textRenderer.getWidth(ellipsis)).coerceAtLeast(1)
+        return Text.literal(this.textRenderer.trimToWidth(text, limit).string + ellipsis)
+    }
+
     override fun close() {
-        // Nothing to flush: every widget already saved. Just restore the previous screen.
         this.client?.setScreen(parent)
     }
 

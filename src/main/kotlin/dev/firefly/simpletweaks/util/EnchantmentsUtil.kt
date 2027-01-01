@@ -8,6 +8,7 @@ import net.minecraft.entity.LivingEntity
 import net.minecraft.item.ItemStack
 import net.minecraft.registry.RegistryKey
 import dev.firefly.simpletweaks.enchantments.generated.GeneratedEnchantments
+import dev.firefly.simpletweaks.core.config.EnchantTuningConfig
 
 /**
  * 1.21 port of `util/EnchantmentsUtil.kt`.
@@ -26,6 +27,8 @@ import dev.firefly.simpletweaks.enchantments.generated.GeneratedEnchantments
 
 /** Level of [key] on [itemStack], or 0 if absent. */
 fun getItemSpecificEnchantLevel(itemStack: ItemStack, key: RegistryKey<Enchantment>): Int {
+    // A banned enchantment reads as absent, so every handler that goes through this helper is off.
+    if (EnchantTuningConfig.isBanned(key)) return 0
     val component = EnchantmentHelper.getEnchantments(itemStack)
     if (component.isEmpty) return 0
     var level = 0

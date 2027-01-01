@@ -36,6 +36,7 @@ import net.minecraft.item.ItemStack;
 import net.minecraft.item.Items;
 import net.minecraft.nbt.NbtCompound;
 import net.minecraft.util.Identifier;
+import net.minecraft.util.math.Vec3d;
 import net.minecraft.world.World;
 import net.minecraft.test.GameTest;
 import net.minecraft.test.TestContext;
@@ -1996,5 +1997,552 @@ public class SimpleTweaksGameTests implements FabricGameTest {
         LOGGER.info("[FST-GameTest] anvil keeps upgrade: kept=" + kept + " (expect 2)");
         context.assertTrue(kept == 2, "expected the existing upgrade to survive, got " + kept);
         context.complete();
+    }
+
+    @GameTest(templateName = FabricGameTest.EMPTY_STRUCTURE)
+    public void superKnockbackHonoursKnockbackResistance(TestContext context) {
+        var world = context.getWorld();
+        ZombieEntity attacker = context.spawnMob(EntityType.ZOMBIE, 1, 2, 1);
+        ZombieEntity plain = context.spawnMob(EntityType.ZOMBIE, 2, 2, 1);
+        ZombieEntity resistant = context.spawnMob(EntityType.ZOMBIE, 3, 2, 1);
+
+        ItemStack sword = new ItemStack(Items.DIAMOND_SWORD);
+        sword.addEnchantment(entry(context, "super_knockback"), 3);
+        attacker.equipStack(net.minecraft.entity.EquipmentSlot.MAINHAND, sword);
+        resistant.getAttributeInstance(EntityAttributes.GENERIC_KNOCKBACK_RESISTANCE).setBaseValue(1.0);
+
+        plain.setVelocity(Vec3d.ZERO);
+        plain.velocityModified = true;
+        resistant.setVelocity(Vec3d.ZERO);
+        resistant.velocityModified = true;
+
+        plain.damage(attacker.getDamageSources().mobAttack(attacker), 4.0f);
+        resistant.damage(attacker.getDamageSources().mobAttack(attacker), 4.0f);
+
+        double plainSpeed = Math.hypot(plain.getVelocity().x, plain.getVelocity().z);
+        double resistantSpeed = resistant.getVelocity().length();
+        LOGGER.info("[FST-GameTest] super knockback: plain={}, resistant(1.0)={}",
+                plainSpeed, resistantSpeed);
+        context.assertTrue(plainSpeed > 1.0, "unresisted target must be knocked back, got " + plainSpeed);
+        context.assertTrue(resistantSpeed < 1e-6,
+                "100% knockback resistance must stop super knockback, got " + resistantSpeed);
+        context.complete();
+    }
+
+    @GameTest(templateName = FabricGameTest.EMPTY_STRUCTURE)
+    public void summonCommandAppliesExplicitEliteOptions(TestContext context) {
+        var world = context.getWorld();
+        Vec3d origin = context.getAbsolute(new Vec3d(1.5, 2.0, 1.5));
+        var source = world.getServer().getCommandSource()
+                .withLevel(4).withWorld(world).withPosition(origin);
+        String output = runCommand(source,
+                "fst summon minecraft:zombie level 10 element fire affixes armored+vampiric boss");
+        LOGGER.info("[FST-GameTest] summon command output: " + output);
+
+        var box = new net.minecraft.util.math.Box(origin.add(-3, -3, -3), origin.add(3, 3, 3));
+        List<ZombieEntity> zombies = world.getEntitiesByClass(ZombieEntity.class, box, e -> true);
+        context.assertTrue(zombies.size() == 1, "expected exactly one summoned zombie, got " + zombies.size());
+        if (zombies.isEmpty()) {
+            context.complete();
+            return;
+        }
+        ZombieEntity zombie = zombies.get(0);
+        int level = ((LevelledMob) zombie).getMobLevel();
+        var element = dev.firefly.simpletweaks.util.mobs.MobElements.INSTANCE.elementOf(zombie);
+        int affix = ((dev.firefly.simpletweaks.util.mobs.AffixedMob) zombie).getMobAffix();
+        boolean boss = ((dev.firefly.simpletweaks.util.mobs.BossMob) zombie).getMobBoss();
+        boolean processed = ((dev.firefly.simpletweaks.util.mobs.SpawnProcessedMob) zombie).getMobSpawnProcessed();
+        double health = zombie.getMaxHealth();
+        double armor = zombie.getAttributeValue(EntityAttributes.GENERIC_ARMOR);
+        LOGGER.info("[FST-GameTest] summon command: level={}, element={}, affix={}, boss={}, processed={}, "
+                        + "maxHealth={} (expect 510), armor={} (expect 31.2), health={}",
+                level, element, affix, boss, processed, health, armor, zombie.getHealth());
+        context.assertTrue(level == 10, "level option should be 10, got " + level);
+        context.assertTrue(element == dev.firefly.simpletweaks.util.elements.ElementType.FIRE,
+                "element option should be fire, got " + element);
+        context.assertTrue(affix == 5, "affixes armored+vampiric should be mask 5, got " + affix);
+        context.assertTrue(boss, "boss option should make a boss");
+        context.assertTrue(processed, "command-made mob must be marked processed so ENTITY_LOAD does not re-roll");
+        context.assertTrue(Math.abs(health - 510.0) < 0.01, "boss level-10 max health should be 510, got " + health);
+        context.assertTrue(Math.abs(armor - 31.2) < 0.01, "armor should include level+boss+armored = 31.2, got " + armor);
+        context.assertTrue(zombie.getHealth() >= zombie.getMaxHealth() - 0.01, "summoned mob should start at full health");
+        context.complete();
+    }
+
+    @GameTest(templateName = FabricGameTest.EMPTY_STRUCTURE)
+    public void commandTreeEncodesForClient(TestContext context) {
+        var world = context.getWorld();
+        var dispatcher = world.getServer().getCommandManager().getDispatcher();
+        var packet = new net.minecraft.network.packet.s2c.play.CommandTreeS2CPacket(
+                (com.mojang.brigadier.tree.RootCommandNode) dispatcher.getRoot());
+        var buf = new net.minecraft.network.PacketByteBuf(io.netty.buffer.Unpooled.buffer());
+        net.minecraft.network.packet.s2c.play.CommandTreeS2CPacket.CODEC.encode(buf, packet);
+        int bytes = buf.readableBytes();
+        LOGGER.info("[FST-GameTest] command tree encoded: bytes={}", bytes);
+        buf.release();
+        context.assertTrue(bytes > 0, "the command tree must encode for the client");
+        context.complete();
+    }
+
+    @GameTest(templateName = FabricGameTest.EMPTY_STRUCTURE)
+    public void vanillaSummonWithNbtGetsAffixAndBossStats(TestContext context) throws Exception {
+        var world = context.getWorld();
+        Vec3d origin = context.getAbsolute(new Vec3d(1.5, 2.0, 1.5));
+        var source = world.getServer().getCommandSource()
+                .withLevel(4).withWorld(world).withPosition(origin);
+        // No coordinates => initialize=true: the equipment seam sets the level first, then ENTITY_LOAD must
+        // still apply the NBT-declared affix and boss stats instead of skipping because level > 0.
+        NbtCompound nbt = new NbtCompound();
+        nbt.putInt("simple_tweaks:mob_level", 10);
+        nbt.putInt("simple_tweaks:mob_affix", 1);
+        nbt.putBoolean("simple_tweaks:mob_boss", true);
+        RegistryEntry.Reference<EntityType<?>> zombieType = world.getRegistryManager().get(RegistryKeys.ENTITY_TYPE)
+                .entryOf(RegistryKey.of(RegistryKeys.ENTITY_TYPE, Identifier.of("minecraft", "zombie")));
+        net.minecraft.server.command.SummonCommand.summon(source, zombieType, origin, nbt, true);
+
+        var box = new net.minecraft.util.math.Box(origin.add(-3, -3, -3), origin.add(3, 3, 3));
+        List<ZombieEntity> zombies = world.getEntitiesByClass(ZombieEntity.class, box, e -> true);
+        context.assertTrue(zombies.size() == 1, "expected exactly one summoned zombie, got " + zombies.size());
+        if (zombies.isEmpty()) {
+            context.complete();
+            return;
+        }
+        ZombieEntity zombie = zombies.get(0);
+        int level = ((LevelledMob) zombie).getMobLevel();
+        double health = zombie.getMaxHealth();
+        double armor = zombie.getAttributeValue(EntityAttributes.GENERIC_ARMOR);
+        LOGGER.info("[FST-GameTest] vanilla summon NBT: level={}, maxHealth={} (expect 510), armor={} (expect 31.2)",
+                level, health, armor);
+        context.assertTrue(level == 10, "NBT level should be 10, got " + level);
+        context.assertTrue(Math.abs(health - 510.0) < 0.01,
+                "NBT boss+level max health should be 510, got " + health);
+        context.assertTrue(Math.abs(armor - 31.2) < 0.01,
+                "NBT boss+affix armor should be 31.2, got " + armor);
+        context.complete();
+    }
+
+    @GameTest(templateName = FabricGameTest.EMPTY_STRUCTURE)
+    public void mobElementalAttackTriggersReaction(TestContext context) {
+        ZombieEntity attacker = context.spawnMob(EntityType.ZOMBIE, 1, 2, 1);
+        ZombieEntity target = context.spawnMob(EntityType.ZOMBIE, 2, 2, 1);
+        ((dev.firefly.simpletweaks.util.mobs.ElementalMob) attacker)
+                .setMobElement(dev.firefly.simpletweaks.util.elements.ElementType.FIRE.ordinal());
+        ((LevelledMob) attacker).setMobLevel(10);
+        MobLevels.INSTANCE.apply(attacker, 10);
+        target.setHealth(target.getMaxHealth());
+
+        var marks = dev.firefly.simpletweaks.util.elements.ElementMarks.INSTANCE;
+        marks.markOnly(target, dev.firefly.simpletweaks.util.elements.ElementType.WATER,
+                dev.firefly.simpletweaks.util.elements.ElementAuras.WEAK);
+        var auraBefore = marks.markOf(target);
+        target.damage(attacker.getDamageSources().mobAttack(attacker), 4.0f);
+        var auraAfter = marks.markOf(target);
+        LOGGER.info("[FST-GameTest] mob reaction: auraBefore={} (expect water), auraAfter={} (expect null: steam consumed it), health={}/{}",
+                auraBefore, auraAfter, target.getHealth(), target.getMaxHealth());
+        context.assertTrue(auraBefore == dev.firefly.simpletweaks.util.elements.ElementType.WATER,
+                "precondition: water aura should be attached, got " + auraBefore);
+        context.assertTrue(auraAfter == null,
+                "a mob's elemental hit must trigger the reaction (steam consumes water) instead of only attaching its own element; got "
+                        + auraAfter);
+        context.complete();
+    }
+
+    @GameTest(templateName = FabricGameTest.EMPTY_STRUCTURE)
+    public void affixTiersScaleWithLevelAndExplicitTierOverrides(TestContext context) {
+        var world = context.getWorld();
+        Vec3d origin = context.getAbsolute(new Vec3d(1.5, 2.0, 1.5));
+        var source = world.getServer().getCommandSource()
+                .withLevel(4).withWorld(world).withPosition(origin);
+        String output = runCommand(source,
+                "fst summon minecraft:zombie level 21 element fire affixes armored+vampiric.5");
+        LOGGER.info("[FST-GameTest] affix tiers output: " + output);
+        var box = new net.minecraft.util.math.Box(origin.add(-2, -2, -2), origin.add(2, 2, 2));
+        List<ZombieEntity> zombies = world.getEntitiesByClass(ZombieEntity.class, box, e -> true);
+        context.assertTrue(zombies.size() == 1, "expected one tiered zombie, got " + zombies.size());
+        if (zombies.isEmpty()) {
+            context.complete();
+            return;
+        }
+        ZombieEntity zombie = zombies.get(0);
+        var affixes = dev.firefly.simpletweaks.util.mobs.MobAffixes.INSTANCE;
+        int armoredTier = affixes.tierOf(zombie, dev.firefly.simpletweaks.util.mobs.MobAffix.ARMORED);
+        int vampiricTier = affixes.tierOf(zombie, dev.firefly.simpletweaks.util.mobs.MobAffix.VAMPIRIC);
+        double armor = zombie.getAttributeValue(EntityAttributes.GENERIC_ARMOR);
+        LOGGER.info("[FST-GameTest] affix tiers: armoredTier={} (expect 3), vampiricTier={} (expect 5), armor={} (expect 34.4)",
+                armoredTier, vampiricTier, armor);
+        context.assertTrue(armoredTier == 3, "bare affix at level 21 should default to tier III, got " + armoredTier);
+        context.assertTrue(vampiricTier == 5, "explicit :5 should override the level tier, got " + vampiricTier);
+        context.assertTrue(output.contains("armored III") && output.contains("vampiric V"),
+                "command feedback should show affix tiers, got: " + output);
+        context.assertTrue(Math.abs(armor - 34.4) < 0.01,
+                "level 21 + ARMORED III + boss-free zombie armor should be 34.4, got " + armor);
+        context.complete();
+    }
+
+    @GameTest(templateName = FabricGameTest.EMPTY_STRUCTURE)
+    public void summonSupportsManyAffixesAtOnce(TestContext context) {
+        var world = context.getWorld();
+        Vec3d origin = context.getAbsolute(new Vec3d(1.5, 2.0, 1.5));
+        var source = world.getServer().getCommandSource()
+                .withLevel(4).withWorld(world).withPosition(origin);
+        String output = runCommand(source,
+                "fst summon minecraft:zombie level 30 affixes armored.3+vampiric.5+swift.2+frenzied.4+thorns.1+reach.5");
+        LOGGER.info("[FST-GameTest] multi-affix summon output: " + output);
+        var box = new net.minecraft.util.math.Box(origin.add(-2, -2, -2), origin.add(2, 2, 2));
+        List<ZombieEntity> zombies = world.getEntitiesByClass(ZombieEntity.class, box, e -> true);
+        context.assertTrue(zombies.size() == 1, "expected one multi-affix zombie, got " + zombies.size());
+        if (zombies.isEmpty()) {
+            context.complete();
+            return;
+        }
+        ZombieEntity zombie = zombies.get(0);
+        var affixes = dev.firefly.simpletweaks.util.mobs.MobAffixes.INSTANCE;
+        var affixType = dev.firefly.simpletweaks.util.mobs.MobAffix.class;
+        int expectedMask = 0;
+        for (String id : new String[] {"armored", "vampiric", "swift", "frenzied", "thorns", "reach"}) {
+            expectedMask |= java.util.Arrays.stream(affixType.getEnumConstants())
+                    .filter(a -> a.getId().equals(id)).findFirst().orElseThrow().mask();
+        }
+        int mask = ((dev.firefly.simpletweaks.util.mobs.AffixedMob) zombie).getMobAffix();
+        int count = affixes.affixesOf(mask).size();
+        int armoredTier = affixes.tierOf(zombie, dev.firefly.simpletweaks.util.mobs.MobAffix.ARMORED);
+        int vampiricTier = affixes.tierOf(zombie, dev.firefly.simpletweaks.util.mobs.MobAffix.VAMPIRIC);
+        int reachTier = affixes.tierOf(zombie, dev.firefly.simpletweaks.util.mobs.MobAffix.REACH);
+        LOGGER.info("[FST-GameTest] multi-affix zombie: mask={} (expect {}), count={} (expect 6), "
+                + "armoredTier={} (expect 3), vampiricTier={} (expect 5), reachTier={} (expect 5)",
+                mask, expectedMask, count, armoredTier, vampiricTier, reachTier);
+        context.assertTrue(mask == expectedMask, "six-affix mask should be " + expectedMask + ", got " + mask);
+        context.assertTrue(count == 6, "summon should accept six simultaneous affixes, got " + count);
+        context.assertTrue(armoredTier == 3 && vampiricTier == 5 && reachTier == 5,
+                "explicit per-affix tiers should survive alongside other affixes");
+        context.assertTrue(output.contains("armored III") && output.contains("reach V"),
+                "feedback should list every affix, got: " + output);
+        int[] levels = {1, 9, 10, 20, 30, 40, 50, 100};
+        int[] expectedCounts = {1, 1, 2, 3, 4, 5, 6, 6};
+        for (int i = 0; i < levels.length; i++) {
+            int actual = affixes.affixCountForLevel(levels[i]);
+            context.assertTrue(actual == expectedCounts[i],
+                    "affixCountForLevel(" + levels[i] + ") should be " + expectedCounts[i] + ", got " + actual);
+        }
+        context.complete();
+    }
+
+    @GameTest(templateName = FabricGameTest.EMPTY_STRUCTURE)
+    public void hateCommandMakesAttackerGroupHuntTargetGroup(TestContext context) {
+        var world = context.getWorld();
+        ZombieEntity attackerA = context.spawnMob(EntityType.ZOMBIE, 1, 2, 1);
+        ZombieEntity attackerB = context.spawnMob(EntityType.ZOMBIE, 1, 2, 2);
+        ZombieEntity nearTarget = context.spawnMob(EntityType.ZOMBIE, 5, 2, 1);
+        ZombieEntity farTarget = context.spawnMob(EntityType.ZOMBIE, 7, 2, 1);
+        attackerA.setPosition(1.5, 2.0, 1.5);
+        attackerB.setPosition(1.5, 2.0, 3.5);
+        nearTarget.setPosition(5.5, 2.0, 1.5);
+        farTarget.setPosition(7.5, 2.0, 1.5);
+        attackerA.addCommandTag("fst_atk");
+        attackerB.addCommandTag("fst_atk");
+        nearTarget.addCommandTag("fst_tgt");
+        farTarget.addCommandTag("fst_tgt");
+        nearTarget.setInvulnerable(true);
+        farTarget.setInvulnerable(true);
+
+        var dispatcher = world.getServer().getCommandManager().getDispatcher();
+        var root = dispatcher.getRoot().getChild("fst");
+        context.assertTrue(root != null && root.getChild("hate") != null && root.getChild("calm") != null,
+                "the command tree must expose /fst hate and /fst calm");
+
+        Vec3d origin = context.getAbsolute(new Vec3d(1.5, 2.0, 1.5));
+        var source = world.getServer().getCommandSource()
+                .withLevel(4).withWorld(world).withPosition(origin);
+        String output = runCommand(source,
+                "fst hate @e[type=minecraft:zombie,tag=fst_atk] @e[type=minecraft:zombie,tag=fst_tgt] duration 30");
+        LOGGER.info("[FST-GameTest] hate command output: " + output);
+        context.assertTrue(output.contains("2") && output.contains("30"),
+                "hate feedback should report two attackers and 30 seconds, got: " + output);
+
+        context.runAtTick(context.getTick() + 10, () -> {
+            var hate = dev.firefly.simpletweaks.util.mobs.MobHate.INSTANCE;
+            LOGGER.info("[FST-GameTest] hate after 10 ticks: A={}, B={}, nearExpected={}",
+                    attackerA.getTarget(), attackerB.getTarget(), nearTarget);
+            context.assertTrue(hate.isHated(attackerA, nearTarget), "attacker A must hate the near target");
+            context.assertTrue(hate.isHated(attackerB, nearTarget), "attacker B must hate the near target");
+            context.assertTrue(attackerA.getTarget() == nearTarget, "attacker A should target the nearest enemy");
+            context.assertTrue(attackerB.getTarget() == nearTarget, "attacker B should target the nearest enemy");
+
+            String clearOutput = runCommand(source,
+                    "fst calm @e[type=minecraft:zombie,tag=fst_atk]");
+            LOGGER.info("[FST-GameTest] calm command output: " + clearOutput);
+            context.assertTrue(!hate.isHated(attackerA, nearTarget), "calm must drop the hatred");
+            context.assertTrue(attackerA.getTarget() == null && attackerB.getTarget() == null,
+                    "calm must clear the current targets immediately");
+
+            String again = runCommand(source,
+                    "fst hate @e[type=minecraft:zombie,tag=fst_atk] @e[type=minecraft:zombie,tag=fst_tgt] duration 1");
+            LOGGER.info("[FST-GameTest] short hate output: " + again);
+            context.assertTrue(again.contains("1"), "duration 1 should be reported, got: " + again);
+        });
+
+        context.runAtTick(context.getTick() + 45, () -> {
+            var hate = dev.firefly.simpletweaks.util.mobs.MobHate.INSTANCE;
+            LOGGER.info("[FST-GameTest] hate after expiry: A={}, hated={}",
+                    attackerA.getTarget(), hate.isHated(attackerA, nearTarget));
+            context.assertTrue(!hate.isHated(attackerA, nearTarget),
+                    "a 1-second hate assignment must expire");
+            context.assertTrue(attackerA.getTarget() == null && attackerB.getTarget() == null,
+                    "expired hatred must clear the target as well");
+            context.complete();
+        });
+    }
+
+    @GameTest(templateName = FabricGameTest.EMPTY_STRUCTURE)
+    public void mobResistanceProfileHasOwnSecondaryAndWeakness(TestContext context) {
+        ZombieEntity mob = context.spawnMob(EntityType.ZOMBIE, 1, 2, 1);
+        ((dev.firefly.simpletweaks.util.mobs.ElementalMob) mob)
+                .setMobElement(dev.firefly.simpletweaks.util.elements.ElementType.FIRE.ordinal());
+        ((LevelledMob) mob).setMobLevel(21);
+        var elements = dev.firefly.simpletweaks.util.mobs.MobElements.INSTANCE;
+        elements.ensureProfile(mob);
+        var resistant = (dev.firefly.simpletweaks.util.mobs.ResistantMob) mob;
+        resistant.setMobSecondaryElement(dev.firefly.simpletweaks.util.elements.ElementType.WATER.ordinal());
+        resistant.setMobWeakElement(dev.firefly.simpletweaks.util.elements.ElementType.NATURE.ordinal());
+        float own = elements.resistanceFor(mob, dev.firefly.simpletweaks.util.elements.ElementType.FIRE);
+        float secondary = elements.resistanceFor(mob, dev.firefly.simpletweaks.util.elements.ElementType.WATER);
+        float weak = elements.resistanceFor(mob, dev.firefly.simpletweaks.util.elements.ElementType.NATURE);
+        float neutral = elements.resistanceFor(mob, dev.firefly.simpletweaks.util.elements.ElementType.LIGHTNING);
+        LOGGER.info("[FST-GameTest] resistance profile: own={} (expect 0.55), secondary={} (expect 0.22), weak={} (expect -0.17), neutral={}",
+                own, secondary, weak, neutral);
+        context.assertTrue(Math.abs(own - 0.55f) < 0.001f, "own tier III resistance should be 0.55, got " + own);
+        context.assertTrue(Math.abs(secondary - 0.22f) < 0.001f, "secondary tier III should be 0.22, got " + secondary);
+        context.assertTrue(Math.abs(weak + 0.17f) < 0.001f, "weakness tier III should be -0.17, got " + weak);
+        context.assertTrue(Math.abs(neutral) < 0.001f, "neutral element should have no resistance, got " + neutral);
+        context.complete();
+    }
+
+    @GameTest(templateName = FabricGameTest.EMPTY_STRUCTURE)
+    public void weaknessIncreasesElementalDamageTaken(TestContext context) {
+        ZombieEntity attacker = context.spawnMob(EntityType.ZOMBIE, 1, 2, 1);
+        ZombieEntity plain = context.spawnMob(EntityType.ZOMBIE, 2, 2, 1);
+        ZombieEntity weak = context.spawnMob(EntityType.ZOMBIE, 3, 2, 1);
+        for (ZombieEntity target : List.of(plain, weak)) {
+            ((dev.firefly.simpletweaks.util.mobs.ElementalMob) target)
+                    .setMobElement(dev.firefly.simpletweaks.util.elements.ElementType.NONE_ORDINAL);
+            ((dev.firefly.simpletweaks.util.mobs.AffixedMob) target).setMobAffix(0);
+            ((dev.firefly.simpletweaks.util.mobs.AffixedMob) target).setMobAffixTiers(0L);
+            target.setHealth(target.getMaxHealth());
+        }
+        ((dev.firefly.simpletweaks.util.mobs.ElementalMob) weak)
+                .setMobElement(dev.firefly.simpletweaks.util.elements.ElementType.WATER.ordinal());
+        ((LevelledMob) weak).setMobLevel(21);
+        var elements = dev.firefly.simpletweaks.util.mobs.MobElements.INSTANCE;
+        elements.ensureProfile(weak);
+        var resistant = (dev.firefly.simpletweaks.util.mobs.ResistantMob) weak;
+        resistant.setMobSecondaryElement(dev.firefly.simpletweaks.util.elements.ElementType.LIGHTNING.ordinal());
+        resistant.setMobWeakElement(dev.firefly.simpletweaks.util.elements.ElementType.FIRE.ordinal());
+        var key = dev.firefly.simpletweaks.util.elements.ElementType.FIRE.getDamageType();
+        boolean plainHit = dev.firefly.simpletweaks.util.damagesource.ElementDamageSourcesKt
+                .damageElemental(plain, attacker, key, 4.0f);
+        boolean weakHit = dev.firefly.simpletweaks.util.damagesource.ElementDamageSourcesKt
+                .damageElemental(weak, attacker, key, 4.0f);
+        float plainLoss = plain.getMaxHealth() - plain.getHealth();
+        float weakLoss = weak.getMaxHealth() - weak.getHealth();
+        LOGGER.info("[FST-GameTest] weakness damage: plainHit={}, weakHit={}, plainLoss={} (expect 4.0), weakLoss={} (expect 4.68)",
+                plainHit, weakHit, plainLoss, weakLoss);
+        context.assertTrue(plainHit && weakHit, "both direct fire hits should land");
+        context.assertTrue(Math.abs(plainLoss - 4.0f) < 0.01f, "neutral fire hit should be 4.0, got " + plainLoss);
+        context.assertTrue(Math.abs(weakLoss - 4.68f) < 0.02f,
+                "weakness tier III (-0.17) should amplify 4.0 fire to 4.68, got " + weakLoss);
+        context.complete();
+    }
+
+    @GameTest(templateName = FabricGameTest.EMPTY_STRUCTURE)
+    public void adaptiveSpellwardAndWardedLayering(TestContext context) {
+        ZombieEntity mob = context.spawnMob(EntityType.ZOMBIE, 1, 2, 1);
+        ((dev.firefly.simpletweaks.util.mobs.ElementalMob) mob)
+                .setMobElement(dev.firefly.simpletweaks.util.elements.ElementType.FIRE.ordinal());
+        ((LevelledMob) mob).setMobLevel(11);
+        var affixes = dev.firefly.simpletweaks.util.mobs.MobAffixes.INSTANCE;
+        var affixed = (dev.firefly.simpletweaks.util.mobs.AffixedMob) mob;
+        int mask = dev.firefly.simpletweaks.util.mobs.MobAffix.ADAPTIVE.mask()
+                | dev.firefly.simpletweaks.util.mobs.MobAffix.SPELLWARD.mask()
+                | dev.firefly.simpletweaks.util.mobs.MobAffix.WARDED.mask();
+        affixed.setMobAffix(mask);
+        affixed.setMobAffixTiers(0L);
+        affixes.apply(mob, mask);
+        var elements = dev.firefly.simpletweaks.util.mobs.MobElements.INSTANCE;
+        float before = elements.resistanceFor(mob, dev.firefly.simpletweaks.util.elements.ElementType.FIRE);
+        elements.recordAdaptiveHit(mob, dev.firefly.simpletweaks.util.elements.ElementType.FIRE);
+        elements.recordAdaptiveHit(mob, dev.firefly.simpletweaks.util.elements.ElementType.FIRE);
+        float afterTwo = elements.resistanceFor(mob, dev.firefly.simpletweaks.util.elements.ElementType.FIRE);
+        for (int i = 0; i < 6; i++) {
+            elements.recordAdaptiveHit(mob, dev.firefly.simpletweaks.util.elements.ElementType.FIRE);
+        }
+        float afterCap = elements.resistanceFor(mob, dev.firefly.simpletweaks.util.elements.ElementType.FIRE);
+        LOGGER.info("[FST-GameTest] layered resistance: before={} (expect ~0.685), after2={} (expect ~0.7165), afterCap={}",
+                before, afterTwo, afterCap);
+        context.assertTrue(Math.abs(before - 0.685f) < 0.002f, "warded+spellward at tier II should give 0.685, got " + before);
+        context.assertTrue(afterTwo > before + 0.02f, "two ADAPTIVE stacks should raise resistance, got " + afterTwo);
+        context.assertTrue(Math.abs(afterCap - afterTwo) < 0.002f,
+                "ADAPTIVE stacks must cap at its tier (2), got " + afterCap + " vs " + afterTwo);
+        context.complete();
+    }
+
+    @GameTest(templateName = FabricGameTest.EMPTY_STRUCTURE)
+    public void steadfastReducesReactionDamageTaken(TestContext context) {
+        Vec3d origin = context.getAbsolute(new Vec3d(1.5, 2.0, 1.5));
+        ZombieEntity attacker = context.spawnMob(EntityType.ZOMBIE, 1, 2, 1);
+        ZombieEntity plainTarget = context.spawnMob(EntityType.ZOMBIE, 2, 2, 1);
+        ZombieEntity steadfastTarget = context.spawnMob(EntityType.ZOMBIE, 3, 2, 1);
+        ((dev.firefly.simpletweaks.util.mobs.ElementalMob) attacker)
+                .setMobElement(dev.firefly.simpletweaks.util.elements.ElementType.FIRE.ordinal());
+        ((LevelledMob) attacker).setMobLevel(10);
+        MobLevels.INSTANCE.apply(attacker, 10);
+        for (ZombieEntity target : List.of(plainTarget, steadfastTarget)) {
+            ((dev.firefly.simpletweaks.util.mobs.ElementalMob) target)
+                    .setMobElement(dev.firefly.simpletweaks.util.elements.ElementType.NONE_ORDINAL);
+            ((dev.firefly.simpletweaks.util.mobs.AffixedMob) target).setMobAffix(0);
+            ((dev.firefly.simpletweaks.util.mobs.AffixedMob) target).setMobAffixTiers(0L);
+            target.setHealth(target.getMaxHealth());
+        }
+        var affixes = dev.firefly.simpletweaks.util.mobs.MobAffixes.INSTANCE;
+        int steadfastMask = dev.firefly.simpletweaks.util.mobs.MobAffix.STEADFAST.mask();
+        ((dev.firefly.simpletweaks.util.mobs.AffixedMob) steadfastTarget).setMobAffix(steadfastMask);
+        ((dev.firefly.simpletweaks.util.mobs.AffixedMob) steadfastTarget).setMobAffixTiers(
+                affixes.packInto(0L, dev.firefly.simpletweaks.util.mobs.MobAffix.STEADFAST, 3));
+        affixes.apply(steadfastTarget, steadfastMask);
+        var marks = dev.firefly.simpletweaks.util.elements.ElementMarks.INSTANCE;
+        marks.markOnly(plainTarget, dev.firefly.simpletweaks.util.elements.ElementType.WATER,
+                dev.firefly.simpletweaks.util.elements.ElementAuras.WEAK);
+        marks.markOnly(steadfastTarget, dev.firefly.simpletweaks.util.elements.ElementType.WATER,
+                dev.firefly.simpletweaks.util.elements.ElementAuras.WEAK);
+        plainTarget.damage(attacker.getDamageSources().mobAttack(attacker), 4.0f);
+        steadfastTarget.damage(attacker.getDamageSources().mobAttack(attacker), 4.0f);
+        float plainLoss = plainTarget.getMaxHealth() - plainTarget.getHealth();
+        float steadfastLoss = steadfastTarget.getMaxHealth() - steadfastTarget.getHealth();
+        LOGGER.info("[FST-GameTest] steadfast: scale={} (expect 0.76), plainLoss={}, steadfastLoss={}",
+                affixes.steadfastScale(steadfastTarget), plainLoss, steadfastLoss);
+        context.assertTrue(Math.abs(affixes.steadfastScale(steadfastTarget) - 0.76f) < 0.001f,
+                "STEADFAST III should scale reactions by 0.76");
+        context.assertTrue(steadfastLoss > 0f && steadfastLoss < plainLoss * 0.95f,
+                "STEADFAST should reduce steam damage, plain=" + plainLoss + ", steadfast=" + steadfastLoss);
+        context.complete();
+    }
+
+    @GameTest(templateName = FabricGameTest.EMPTY_STRUCTURE)
+    public void reachAffixExtendsMeleeRangeAndCapsAtThree(TestContext context) {
+        ZombieEntity plain = context.spawnMob(EntityType.ZOMBIE, 1, 2, 1);
+        ZombieEntity reacher = context.spawnMob(EntityType.ZOMBIE, 1, 2, 1);
+        ZombieEntity nearTarget = context.spawnMob(EntityType.ZOMBIE, 1, 2, 1);
+        ZombieEntity farTarget = context.spawnMob(EntityType.ZOMBIE, 1, 2, 1);
+        ZombieEntity tooFarTarget = context.spawnMob(EntityType.ZOMBIE, 1, 2, 1);
+        plain.setPosition(1.5, 2.0, 1.5);
+        nearTarget.setPosition(4.0, 2.0, 1.5);
+        reacher.setPosition(1.5, 2.0, 4.5);
+        farTarget.setPosition(4.0, 2.0, 4.5);
+        tooFarTarget.setPosition(5.2, 2.0, 4.5);
+        var affixes = dev.firefly.simpletweaks.util.mobs.MobAffixes.INSTANCE;
+        int reachMask = dev.firefly.simpletweaks.util.mobs.MobAffix.REACH.mask();
+        ((dev.firefly.simpletweaks.util.mobs.AffixedMob) reacher).setMobAffix(reachMask);
+        ((dev.firefly.simpletweaks.util.mobs.AffixedMob) reacher).setMobAffixTiers(
+                affixes.packInto(0L, dev.firefly.simpletweaks.util.mobs.MobAffix.REACH, 5));
+        affixes.apply(reacher, reachMask);
+        boolean plainInRange = plain.isInAttackRange(nearTarget);
+        boolean reachInRange = reacher.isInAttackRange(farTarget);
+        boolean reachTooFar = reacher.isInAttackRange(tooFarTarget);
+        LOGGER.info("[FST-GameTest] reach: plain@2.5={} (expect false), reachV@2.5={} (expect true), reachV@3.7={} (expect false)",
+                plainInRange, reachInRange, reachTooFar);
+        context.assertTrue(!plainInRange, "plain zombie should not reach 2.5 blocks");
+        context.assertTrue(reachInRange, "REACH V should reach 2.5 blocks");
+        context.assertTrue(!reachTooFar, "REACH V must not exceed the 3.0 block cap");
+        context.complete();
+    }
+
+    @GameTest(templateName = FabricGameTest.EMPTY_STRUCTURE)
+    public void frenziedShortensMeleeAttackInterval(TestContext context) throws Exception {
+        ZombieEntity mob = context.spawnMob(EntityType.ZOMBIE, 1, 2, 1);
+        var combat = dev.firefly.simpletweaks.util.mobs.MobAffixCombat.INSTANCE;
+        int base = combat.meleeCooldownTicks(mob, 20);
+        var affixes = dev.firefly.simpletweaks.util.mobs.MobAffixes.INSTANCE;
+        int mask = dev.firefly.simpletweaks.util.mobs.MobAffix.FRENZIED.mask();
+        var affixed = (dev.firefly.simpletweaks.util.mobs.AffixedMob) mob;
+        affixed.setMobAffix(mask);
+        affixed.setMobAffixTiers(affixes.packInto(0L, dev.firefly.simpletweaks.util.mobs.MobAffix.FRENZIED, 1));
+        int tierOne = combat.meleeCooldownTicks(mob, 20);
+        affixed.setMobAffixTiers(affixes.packInto(0L, dev.firefly.simpletweaks.util.mobs.MobAffix.FRENZIED, 5));
+        int tierFive = combat.meleeCooldownTicks(mob, 20);
+        LOGGER.info("[FST-GameTest] melee interval: base={} (expect 20), FRENZIED I={} (expect 18), FRENZIED V={} (expect 12)",
+                base, tierOne, tierFive);
+        context.assertTrue(base == 20, "no affix must keep the vanilla 20 tick interval, got " + base);
+        context.assertTrue(tierOne == 18, "FRENZIED I should be 18 ticks, got " + tierOne);
+        context.assertTrue(tierFive == 12, "FRENZIED V should be 12 ticks, got " + tierFive);
+        // Exercise the real MeleeAttackGoal.resetCooldown injection, not just the helper.
+        var goal = new net.minecraft.entity.ai.goal.ZombieAttackGoal(mob, 1.0, false);
+        var reset = net.minecraft.entity.ai.goal.MeleeAttackGoal.class.getDeclaredMethod("resetCooldown");
+        reset.setAccessible(true);
+        reset.invoke(goal);
+        var cooldownField = net.minecraft.entity.ai.goal.MeleeAttackGoal.class.getDeclaredField("cooldown");
+        cooldownField.setAccessible(true);
+        int injected = cooldownField.getInt(goal);
+        LOGGER.info("[FST-GameTest] melee cooldown mixin: resetCooldown -> {} (expect 12)", injected);
+        context.assertTrue(injected == 12,
+                "MeleeAttackGoalResetCooldownMixin should rewrite cooldown to 12 for FRENZIED V, got " + injected);
+        context.complete();
+    }
+
+    @GameTest(templateName = FabricGameTest.EMPTY_STRUCTURE)
+    public void perSaveGameplayConfigWritesWorldFileOnly(TestContext context) throws Exception {
+        var world = context.getWorld();
+        var worldFile = world.getServer().getSavePath(net.minecraft.util.WorldSavePath.ROOT)
+                .resolve("simple_tweaks.json");
+        var globalFile = dev.firefly.simpletweaks.core.config.SimpleTweaksConfig.INSTANCE.getPath();
+        context.assertTrue(java.nio.file.Files.exists(worldFile),
+                "per-save gameplay config should exist at " + worldFile);
+        int old = dev.firefly.simpletweaks.core.config.MobEnhancementConfig.getBossChancePercent();
+        int probe = old == 23 ? 24 : 23;
+        int globalBefore = gameplayBossChance(globalFile);
+        dev.firefly.simpletweaks.core.config.MobEnhancementConfig.setBossChancePercent(probe);
+        dev.firefly.simpletweaks.core.config.SimpleTweaksConfig.INSTANCE.save();
+        int worldValue = gameplayBossChance(worldFile);
+        int globalAfter = gameplayBossChance(globalFile);
+        dev.firefly.simpletweaks.core.config.MobEnhancementConfig.setBossChancePercent(old);
+        dev.firefly.simpletweaks.core.config.SimpleTweaksConfig.INSTANCE.save();
+        LOGGER.info("[FST-GameTest] per-save config: probe={}, world={}, globalBefore={}, globalAfter={}",
+                probe, worldValue, globalBefore, globalAfter);
+        context.assertTrue(worldValue == probe,
+                "saving gameplay settings in a world must write that world's file, got " + worldValue);
+        context.assertTrue(globalAfter == globalBefore,
+                "world gameplay edits must not overwrite global gameplay defaults, before=" + globalBefore
+                        + ", after=" + globalAfter);
+        context.complete();
+    }
+
+    private static int gameplayBossChance(java.nio.file.Path file) throws Exception {
+        var root = com.google.gson.JsonParser.parseString(java.nio.file.Files.readString(file)).getAsJsonObject();
+        return root.getAsJsonObject("mobEnhancement").get("bossChancePercent").getAsInt();
+    }
+
+    private static String runCommand(net.minecraft.server.command.ServerCommandSource source, String command) {
+        StringBuilder out = new StringBuilder();
+        var capturing = source.withOutput(new net.minecraft.server.command.CommandOutput() {
+            @Override
+            public void sendMessage(net.minecraft.text.Text message) {
+                out.append(message.getString()).append('\n');
+            }
+
+            @Override
+            public boolean shouldReceiveFeedback() {
+                return true;
+            }
+
+            @Override
+            public boolean shouldTrackOutput() {
+                return true;
+            }
+
+            @Override
+            public boolean shouldBroadcastConsoleToOps() {
+                return false;
+            }
+        });
+        source.getServer().getCommandManager().executeWithPrefix(capturing, command);
+        return out.toString();
     }
 }

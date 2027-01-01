@@ -2,6 +2,7 @@ package dev.firefly.simpletweaks.util
 
 import dev.firefly.simpletweaks.SimpleTweaks
 import dev.firefly.simpletweaks.enchantments.generated.GeneratedEnchantments
+import dev.firefly.simpletweaks.core.config.EnchantTuningConfig
 import net.minecraft.enchantment.Enchantment
 import net.minecraft.enchantment.EnchantmentHelper
 import net.minecraft.entity.EquipmentSlot
@@ -54,6 +55,10 @@ object EnchantPresence {
         GeneratedEnchantments.KEYS.withIndex().associate { (index, key) -> key to index }
     }
 
+    /** Index of [key], or null when it is unknown **or banned** (a banned enchantment reads as absent). */
+    private fun indexOf(key: RegistryKey<Enchantment>): Int? =
+        if (EnchantTuningConfig.isBanned(key)) null else INDEX[key]
+
     private val CACHE: MutableMap<LivingEntity, Profile> =
         Collections.synchronizedMap(WeakHashMap<LivingEntity, Profile>())
 
@@ -87,28 +92,28 @@ object EnchantPresence {
     /** Level of [key] summed over all six slots. */
     @JvmStatic
     fun totalLevel(entity: LivingEntity, key: RegistryKey<Enchantment>): Int {
-        val index = INDEX[key] ?: return 0
+        val index = indexOf(key) ?: return 0
         return profileFor(entity, ALL_SLOTS).totalLevel(index)
     }
 
     /** Level of [key] on the main hand slot. */
     @JvmStatic
     fun mainHandLevelOf(entity: LivingEntity, key: RegistryKey<Enchantment>): Int {
-        val index = INDEX[key] ?: return 0
+        val index = indexOf(key) ?: return 0
         return profileFor(entity, intArrayOf(MAIN)).mainLevel(index)
     }
 
     /** Level of [key] on the off hand slot. */
     @JvmStatic
     fun offHandLevelOf(entity: LivingEntity, key: RegistryKey<Enchantment>): Int {
-        val index = INDEX[key] ?: return 0
+        val index = indexOf(key) ?: return 0
         return profileFor(entity, intArrayOf(OFF)).offLevel(index)
     }
 
     /** Level of [key] summed over the four armour slots. */
     @JvmStatic
     fun armorLevelOf(entity: LivingEntity, key: RegistryKey<Enchantment>): Int {
-        val index = INDEX[key] ?: return 0
+        val index = indexOf(key) ?: return 0
         return profileFor(entity, ARMOR_SLOTS).armorLevel(index)
     }
 
@@ -122,7 +127,7 @@ object EnchantPresence {
         val profile = profileFor(entity, ARMOR_SLOTS)
         var total = 0
         for (key in keys) {
-            val index = INDEX[key] ?: continue
+            val index = indexOf(key) ?: continue
             total += profile.armorLevel(index)
         }
         return total
@@ -134,7 +139,7 @@ object EnchantPresence {
         val profile = profileFor(entity, ALL_SLOTS)
         var total = 0
         for (key in keys) {
-            val index = INDEX[key] ?: continue
+            val index = indexOf(key) ?: continue
             total += profile.totalLevel(index)
         }
         return total
@@ -143,7 +148,7 @@ object EnchantPresence {
     /** Highest single level of [key] across the four armour slots. */
     @JvmStatic
     fun armorMax(entity: LivingEntity, key: RegistryKey<Enchantment>): Int {
-        val index = INDEX[key] ?: return 0
+        val index = indexOf(key) ?: return 0
         val profile = profileFor(entity, ARMOR_SLOTS)
         var best = 0
         for (slot in ARMOR_SLOTS) {
@@ -182,7 +187,7 @@ object EnchantPresence {
             if (component.isEmpty) continue
             for (entry in component.enchantments) {
                 val key = entry.key.orElse(null) ?: continue
-                val index = INDEX[key] ?: continue
+                val index = indexOf(key) ?: continue
                 val level = component.getLevel(entry)
                 if (level <= 0) continue
 
@@ -216,7 +221,7 @@ object EnchantPresence {
             for (rule in dev.firefly.simpletweaks.util.UpgradeEnchantments.rules()) {
                 val floor = dev.firefly.simpletweaks.util.UpgradeEnchantments.floorIn(component, rule.upgrade)
                 if (floor <= 0) continue
-                val index = INDEX[rule.base] ?: continue
+                val index = indexOf(rule.base) ?: continue
                 var position = -1
                 for (existing in 0 until tracked) {
                     if (indices[existing] == index) {

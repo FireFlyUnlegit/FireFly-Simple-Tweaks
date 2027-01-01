@@ -60,4 +60,13 @@ object ConfigBounds {
     val MOB_INFO_DISTANCE = 1.0..64.0
     val MOB_INFO_BACKGROUND = 0..100
     val MOB_INFO_SCALE_PERCENT = 25..300
+
+    /** Maximum length of the `/fst enchant ban` list; far above the number of enchantments in the mod. */
+    val BANNED_ENCHANTS = 0..512
+
+    /** Boss spawn chance in percent. 100 = every eligible hostile spawn becomes a boss (debug value). */
+    val BOSS_CHANCE_PERCENT = 0..100
+
+    /** Boss exclusivity radius in chunks; 1 keeps bosses one per 16 blocks, 32 spans 512 blocks. */
+    val BOSS_CHUNKS = 1..32
 }

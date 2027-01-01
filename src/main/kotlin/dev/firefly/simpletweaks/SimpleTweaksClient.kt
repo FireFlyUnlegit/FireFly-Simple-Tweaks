@@ -20,6 +20,7 @@ import dev.firefly.simpletweaks.network.packets.PacketDamageIndicatorReceiver
 import dev.firefly.simpletweaks.network.packets.PacketHandshakeReceiver
 import dev.firefly.simpletweaks.network.packets.PacketElementAuraReceiver
 import dev.firefly.simpletweaks.network.packets.PacketMobLevelReceiver
+import dev.firefly.simpletweaks.network.packets.PacketMobTraitsReceiver
 import dev.firefly.simpletweaks.network.packets.PacketOpenModScreenReceiver
 import dev.firefly.simpletweaks.network.packets.PacketResetAttackCooldownReceiver
 import dev.firefly.simpletweaks.util.elements.ElementReactions
@@ -47,6 +48,7 @@ class SimpleTweaksClient : ClientModInitializer {
         PacketHandshakeReceiver.register()
         PacketDamageIndicatorReceiver.register()
         PacketMobLevelReceiver.register()
+        PacketMobTraitsReceiver.register()
         PacketElementAuraReceiver.register()
         PacketOpenModScreenReceiver.register()
         PacketCelestialReceiver.register()
@@ -107,10 +109,11 @@ class SimpleTweaksClient : ClientModInitializer {
         val reactions = ElementReactions.ALL.map { it.key }.distinct().size
         SimpleTweaks.LOGGER.info(
             "{} client ready: {} enchantments ({} advanced forms) + {} elements ({} reactions) " +
-                "+ levelled mobs with a floating name / health / armor / elemental-aura bar " +
+                "+ levelled mobs with resistance grades, 21 multi-affix elites and bosses " +
+                "+ per-save gameplay config + an element reaction codex + a categorised config screen " +
                 "+ HUD bars, damage numbers and enchantment tooltips " +
-                "+ every command under /simple_tweaks (alias /fst) " +
-                "(v2.6.0, build=devVer.1.0.1)",
+                "+ /simple_tweaks (alias /fst): enchant, summon, hate, calm, stconfig, enchantinfo, codex " +
+                "(v2.6.2, build=devVer.1.0.0)",
             SimpleTweaks.NAME,
             enchantments,
             advancedForms,

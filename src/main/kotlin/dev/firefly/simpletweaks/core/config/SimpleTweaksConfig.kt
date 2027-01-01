@@ -1,6 +1,7 @@
 package dev.firefly.simpletweaks.core.config
 
 import com.google.gson.GsonBuilder
+import com.google.gson.JsonArray
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import dev.firefly.simpletweaks.SimpleTweaks
@@ -47,6 +48,16 @@ object SimpleTweaksConfig {
 
     private val GSON = GsonBuilder().setPrettyPrinting().disableHtmlEscaping().create()
 
+    private data class GameplaySnapshot(
+        val mobEnhancement: JsonObject,
+        val enchantTuning: JsonObject,
+        val attributeCaps: JsonObject,
+    )
+
+    /** Gameplay sections of the global file, kept intact while a world's own values are in memory. */
+    @Volatile
+    private var globalGameplaySnapshot: GameplaySnapshot? = null
+
     /** `config/simple_tweaks.json` in the game directory (server or client). */
     val path: Path get() = FabricLoader.getInstance().configDir.resolve("${SimpleTweaks.MOD_ID}.json")
 
@@ -70,6 +81,8 @@ object SimpleTweaksConfig {
         readDamageIndicator(root.objectOrEmpty("damageIndicator"))
         readAttributeCaps(root.objectOrEmpty("attributeCaps"))
         readMobInfoBar(root.objectOrEmpty("mobInfoBar"))
+        readEnchantTuning(root.objectOrEmpty("enchantTuning"))
+        captureGlobalGameplayDefaults()
 
         save()
 
@@ -82,6 +95,61 @@ object SimpleTweaksConfig {
             DamageIndicatorConfig.enabled,
             GeneralConfig.cancelVanillaDamageIndicator,
             MobEnhancementConfig.enabled
+        )
+    }
+
+    /** Reloads gameplay sections from the global file before a world picks them up as its defaults. */
+    fun reloadGameplayDefaultsFromGlobal() {
+        val root = try {
+            val p = path
+            if (Files.exists(p)) JsonParser.parseString(Files.readString(p)).asJsonObject else JsonObject()
+        } catch (e: Exception) {
+            SimpleTweaks.LOGGER.warn("Could not read {} for gameplay defaults — using code defaults. Cause: {}", path, e.toString())
+            JsonObject()
+        }
+        resetGameplayToDefaults()
+        readMobEnhancement(root.objectOrEmpty("mobEnhancement"))
+        readAttributeCaps(root.objectOrEmpty("attributeCaps"))
+        readEnchantTuning(root.objectOrEmpty("enchantTuning"))
+        captureGlobalGameplayDefaults()
+    }
+
+    fun resetGameplayToDefaults() {
+        MobEnhancementConfig.resetToDefaults()
+        AttributeCapConfig.clear()
+        EnchantTuningConfig.clear()
+    }
+
+    /** Reads a per-save gameplay file; returns false when it cannot be parsed. */
+    fun loadGameplayFile(file: Path): Boolean {
+        val root = try {
+            JsonParser.parseString(Files.readString(file)).asJsonObject
+        } catch (e: Exception) {
+            SimpleTweaks.LOGGER.warn("Could not read per-save gameplay config {} — falling back to defaults. Cause: {}", file, e.toString())
+            return false
+        }
+        resetGameplayToDefaults()
+        readMobEnhancement(root.objectOrEmpty("mobEnhancement"))
+        readAttributeCaps(root.objectOrEmpty("attributeCaps"))
+        readEnchantTuning(root.objectOrEmpty("enchantTuning"))
+        return true
+    }
+
+    /** Serialises only the per-save gameplay sections. */
+    fun serializeGameplay(): String {
+        val root = JsonObject().apply {
+            add("mobEnhancement", mobEnhancement())
+            add("attributeCaps", attributeCaps())
+            add("enchantTuning", enchantTuning())
+        }
+        return GSON.toJson(root, JsonObject::class.java)
+    }
+
+    private fun captureGlobalGameplayDefaults() {
+        globalGameplaySnapshot = GameplaySnapshot(
+            mobEnhancement = mobEnhancement(),
+            enchantTuning = enchantTuning(),
+            attributeCaps = attributeCaps(),
         )
     }
 
@@ -120,6 +188,12 @@ object SimpleTweaksConfig {
         MobEnhancementConfig.enchantmentsEnabled = s.bool("enchantmentsEnabled", true)
         MobEnhancementConfig.levelsEnabled = s.bool("levelsEnabled", true)
         MobEnhancementConfig.elementsEnabled = s.bool("elementsEnabled", true)
+        MobEnhancementConfig.affixesEnabled = s.bool("affixesEnabled", true)
+        MobEnhancementConfig.bossEnabled = s.bool("bossEnabled", true)
+        MobEnhancementConfig.bossChancePercent = s.int("bossChancePercent", 5)
+            .coerceIn(ConfigBounds.BOSS_CHANCE_PERCENT)
+        MobEnhancementConfig.bossChunks = s.int("bossChunks", 8)
+            .coerceIn(ConfigBounds.BOSS_CHUNKS)
         // Level-up chances, in percent (0..100), so the screen can show them as plain integers.
         MobEnhancementConfig.levelUpOnHitPlayer = s.int("levelUpOnHitPlayer", 3)
             .coerceIn(ConfigBounds.LEVEL_UP_PERCENT)
@@ -179,10 +253,20 @@ object SimpleTweaksConfig {
         MobInfoBarConfig.showArmor = s.bool("showArmor", true)
         MobInfoBarConfig.showPlayers = s.bool("showPlayers", false)
         MobInfoBarConfig.showElementAura = s.bool("showElementAura", true)
+        MobInfoBarConfig.showMobTraits = s.bool("showMobTraits", true)
         MobInfoBarConfig.hideVanillaName = s.bool("hideVanillaName", true)
         MobInfoBarConfig.backgroundOpacity = s.int("backgroundOpacity", 35).coerceIn(ConfigBounds.MOB_INFO_BACKGROUND)
         MobInfoBarConfig.maxDistance = s.dbl("maxDistance", 24.0).coerceIn(ConfigBounds.MOB_INFO_DISTANCE)
         MobInfoBarConfig.scalePercent = s.int("scalePercent", 100).coerceIn(ConfigBounds.MOB_INFO_SCALE_PERCENT)
+    }
+
+    /** Server-side enchantment switchboard; the list is a JSON array of registry paths. */
+    private fun readEnchantTuning(s: JsonObject) {
+        EnchantTuningConfig.banned = s.strings("banned").toSet()
+    }
+
+    private fun enchantTuning(): JsonObject = JsonObject().apply {
+        add("banned", JsonArray().apply { EnchantTuningConfig.banned.forEach { add(it) } })
     }
 
     private fun mobInfoBar(): JsonObject = JsonObject().apply {
@@ -191,6 +275,7 @@ object SimpleTweaksConfig {
         addProperty("showArmor", MobInfoBarConfig.showArmor)
         addProperty("showPlayers", MobInfoBarConfig.showPlayers)
         addProperty("showElementAura", MobInfoBarConfig.showElementAura)
+        addProperty("showMobTraits", MobInfoBarConfig.showMobTraits)
         addProperty("hideVanillaName", MobInfoBarConfig.hideVanillaName)
         addProperty("backgroundOpacity", MobInfoBarConfig.backgroundOpacity)
         addProperty("maxDistance", MobInfoBarConfig.maxDistance)
@@ -224,6 +309,11 @@ object SimpleTweaksConfig {
         } catch (e: Exception) {
             SimpleTweaks.LOGGER.warn("Could not write {} — values still applied. Cause: {}", path, e.toString())
         }
+        if (WorldGameplayConfig.isActive()) {
+            WorldGameplayConfig.saveActive()
+        } else {
+            captureGlobalGameplayDefaults()
+        }
     }
 
     private fun write(): JsonObject {
@@ -244,18 +334,6 @@ object SimpleTweaksConfig {
         addProperty("debugLogging", GeneralConfig.debugLogging)
         addProperty("compactScientific", GeneralConfig.compactScientific)
         }
-        val mobEnhancement = JsonObject().apply {
-            addProperty("enabled", MobEnhancementConfig.enabled)
-            addProperty("enchantmentsEnabled", MobEnhancementConfig.enchantmentsEnabled)
-            addProperty("levelsEnabled", MobEnhancementConfig.levelsEnabled)
-            addProperty("elementsEnabled", MobEnhancementConfig.elementsEnabled)
-        addProperty("levelUpOnHitPlayer", MobEnhancementConfig.levelUpOnHitPlayer)
-        addProperty("levelUpOnKill", MobEnhancementConfig.levelUpOnKill)
-        addProperty("levelUpWhenHurt", MobEnhancementConfig.levelUpWhenHurt)
-        addProperty("regenEnabled", MobEnhancementConfig.regenEnabled)
-        addProperty("regenPercent", MobEnhancementConfig.regenPercent)
-            addProperty("difficultyModifier", MobEnhancementConfig.difficultyModifier)
-        }
         val indicator = JsonObject().apply {
             addProperty("enabled", DamageIndicatorConfig.enabled)
             addProperty("symbol", DamageIndicatorConfig.symbol)
@@ -270,13 +348,37 @@ object SimpleTweaksConfig {
         addProperty("compactNumbers", DamageIndicatorConfig.compactNumbers)
             addProperty("yStartFactor", DamageIndicatorConfig.yStartFactor)
         }
+        val gameplay = if (WorldGameplayConfig.isActive()) {
+            globalGameplaySnapshot ?: GameplaySnapshot(mobEnhancement(), enchantTuning(), attributeCaps())
+                .also { globalGameplaySnapshot = it }
+        } else {
+            GameplaySnapshot(mobEnhancement(), enchantTuning(), attributeCaps())
+        }
         return JsonObject().apply {
             add("general", general)
-            add("mobEnhancement", mobEnhancement)
+            add("mobEnhancement", gameplay.mobEnhancement.deepCopy())
             add("damageIndicator", indicator)
-            add("attributeCaps", attributeCaps())
+            add("attributeCaps", gameplay.attributeCaps.deepCopy())
             add("mobInfoBar", mobInfoBar())
+            add("enchantTuning", gameplay.enchantTuning.deepCopy())
         }
+    }
+
+    private fun mobEnhancement(): JsonObject = JsonObject().apply {
+        addProperty("enabled", MobEnhancementConfig.enabled)
+        addProperty("enchantmentsEnabled", MobEnhancementConfig.enchantmentsEnabled)
+        addProperty("levelsEnabled", MobEnhancementConfig.levelsEnabled)
+        addProperty("elementsEnabled", MobEnhancementConfig.elementsEnabled)
+        addProperty("affixesEnabled", MobEnhancementConfig.affixesEnabled)
+        addProperty("bossEnabled", MobEnhancementConfig.bossEnabled)
+        addProperty("bossChancePercent", MobEnhancementConfig.bossChancePercent)
+        addProperty("bossChunks", MobEnhancementConfig.bossChunks)
+        addProperty("levelUpOnHitPlayer", MobEnhancementConfig.levelUpOnHitPlayer)
+        addProperty("levelUpOnKill", MobEnhancementConfig.levelUpOnKill)
+        addProperty("levelUpWhenHurt", MobEnhancementConfig.levelUpWhenHurt)
+        addProperty("regenEnabled", MobEnhancementConfig.regenEnabled)
+        addProperty("regenPercent", MobEnhancementConfig.regenPercent)
+        addProperty("difficultyModifier", MobEnhancementConfig.difficultyModifier)
     }
 
     // ------------------------------------------------------------------ helpers
@@ -302,4 +404,12 @@ object SimpleTweaksConfig {
 
     private fun JsonObject.str(key: String, def: String): String =
         runCatching { if (has(key) && get(key).isJsonPrimitive) get(key).asString else def }.getOrDefault(def)
+
+    private fun JsonObject.strings(key: String): List<String> =
+        runCatching {
+            if (!has(key) || !get(key).isJsonArray) emptyList()
+            else getAsJsonArray(key).mapNotNull { element ->
+                element.takeIf { it.isJsonPrimitive }?.asString
+            }
+        }.getOrDefault(emptyList())
 }

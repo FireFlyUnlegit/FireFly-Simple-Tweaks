@@ -219,6 +219,12 @@ object DamageIndicatorRenderer {
         val x = -width / 2f
         val alphaByte = ((alpha.coerceIn(0f, 1f) * 255f).toInt() and 0xFF)
 
+        // Vanilla's `TextRenderer#draw` forces the colour opaque when the top six bits are zero
+        // (`if ((color & 0xFC000000) == 0) color |= 0xFF000000`), i.e. whenever alpha < 4/255. The tail
+        // of the fade is exactly that, so those last frames would pop to fully opaque and then vanish.
+        // Skipping them is invisible (under 1.6% opacity) and keeps the fade monotonic.
+        if (alphaByte < 4) return
+
         // Vanilla's own drop shadow (`shadow = true`), not 1.12.2's hand-drawn black copy.
         //
         // 1.12.2 drew a second black pass at `(+1, +1)` and passed `false` here. That manual copy was

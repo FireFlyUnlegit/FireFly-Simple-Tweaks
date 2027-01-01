@@ -26,6 +26,14 @@ object MobInfoBarConfig {
     @JvmStatic
     var showElementAura: Boolean = true
 
+    /**
+     * Top line with the mob's own element, its resistance percent and its elite affixes.
+     *
+     * Read by `client/MobInfoBarRenderer`; the data comes from `PacketMobTraits`.
+     */
+    @JvmStatic
+    var showMobTraits: Boolean = true
+
     @JvmStatic
     var hideVanillaName: Boolean = true
 

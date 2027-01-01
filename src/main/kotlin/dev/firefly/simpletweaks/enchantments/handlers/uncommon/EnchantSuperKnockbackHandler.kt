@@ -10,6 +10,7 @@ import dev.firefly.simpletweaks.core.Listenable
 import dev.firefly.simpletweaks.util.combatStack
 import dev.firefly.simpletweaks.util.damagesource.isAuxiliaryDamage
 import dev.firefly.simpletweaks.util.getItemSpecificEnchantLevel
+import net.minecraft.entity.attribute.EntityAttributes
 import net.minecraft.util.math.Vec3d
 import kotlin.random.Random
 import dev.firefly.simpletweaks.enchantments.generated.GeneratedEnchantments
@@ -70,21 +71,33 @@ object EnchantSuperKnockbackHandler : Listenable {
             key = GeneratedEnchantments.SUPER_KNOCKBACK
         )
         if (lvl>0) {
+            // Respect knockback resistance the same way vanilla takeKnockback does, so a 100% resistant
+            // boss (and any partially resistant mob) is not thrown around by the direct velocity write.
+            val resistance = target.getAttributeValue(EntityAttributes.GENERIC_KNOCKBACK_RESISTANCE).coerceIn(0.0, 1.0)
+            val factor = (1.0 - resistance).toFloat()
+            if (factor <= 0f) {
+                FSTLog.log("SuperKnockback") {
+                    "attacker=${attacker.name.string}, target=${target.name.string}, lvl=$lvl, " +
+                        "resistance=$resistance, outcome=knockback-immune"
+                }
+                return
+            }
             val lookVec =
                 target.pos.subtract(attacker.pos)
             val horizontalVec = Vec3d(lookVec.x, 0.0, lookVec.z).normalize()
-            val knockbackStrength = 2F + (lvl - 1) * 0.33f
+            val knockbackStrength = (2F + (lvl - 1) * 0.33f) * factor
             // `hasVehicle()` has no `get`/`is` prefix, so Kotlin cannot see it as a property: it stays a call.
             if (target.hasVehicle()) target.stopRiding()
             target.setVelocity(
                 horizontalVec.x * knockbackStrength,
-                Random.Default.nextDouble(0.4, 1.0),
+                Random.Default.nextDouble(0.4, 1.0) * factor,
                 horizontalVec.z * knockbackStrength
             )
             target.velocityModified = true
             FSTLog.log("SuperKnockback") {
                 "attacker=${attacker.name.string}, target=${target.name.string}, lvl=$lvl, " +
-                    "strength=$knockbackStrength, dir=(${horizontalVec.x}, ${horizontalVec.z}), velocity=${target.velocity}"
+                    "resistance=$resistance, factor=$factor, strength=$knockbackStrength, " +
+                    "dir=(${horizontalVec.x}, ${horizontalVec.z}), velocity=${target.velocity}"
             }
         }
     }

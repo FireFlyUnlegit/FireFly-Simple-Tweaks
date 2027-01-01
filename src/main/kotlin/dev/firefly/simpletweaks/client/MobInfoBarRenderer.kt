@@ -6,6 +6,8 @@ import dev.firefly.simpletweaks.core.config.ConfigBounds
 import dev.firefly.simpletweaks.core.config.MobInfoBarConfig
 import dev.firefly.simpletweaks.util.elements.ElementAuraSync
 import dev.firefly.simpletweaks.util.elements.ElementType
+import dev.firefly.simpletweaks.util.mobs.MobAffixes
+import dev.firefly.simpletweaks.util.mobs.MobTraitsSync
 import net.fabricmc.fabric.api.client.rendering.v1.WorldRenderContext
 import net.fabricmc.fabric.api.client.rendering.v1.WorldRenderEvents
 import net.minecraft.client.MinecraftClient
@@ -49,8 +51,10 @@ object MobInfoBarRenderer {
     private const val GROUP_W = ICON + BAR_W
     private const val GROUP_LEFT = -GROUP_W / 2f
     private const val NAME_Y = -12f
-    /** One text line above the name; only occupies space when the entity carries an aura. */
-    private const val AURA_Y = NAME_Y - 9f
+    /** One text line above the name: the mob's own element / resistance / affixes, from `PacketMobTraits`. */
+    private const val TRAITS_Y = NAME_Y - 9f
+    /** Topmost line: the element aura currently attached to the target. */
+    private const val AURA_Y = TRAITS_Y - 9f
     private const val ARMOR_Y = BAR_H + 1f
     private const val NAME_LIMIT = 28
     private const val MAX_BARS = 24
@@ -99,6 +103,8 @@ object MobInfoBarRenderer {
         var label = ""
         var auraText: String? = null
         var auraColor = 0
+        var traitsText: String? = null
+        var traitsColor = 0
         var hp = ""
         var armorText = ""
         var armorX = 0f
@@ -154,6 +160,7 @@ object MobInfoBarRenderer {
             val health = entity.health.coerceIn(0f, maxHealth)
             val ratio = health / maxHealth
             val aura = aura(entity)
+            val traits = traits(entity)
             val armor = entity.getAttributeValue(EntityAttributes.GENERIC_ARMOR)
 
             val row = Row()
@@ -167,6 +174,8 @@ object MobInfoBarRenderer {
             row.label = label(entity)
             row.auraText = aura?.first
             row.auraColor = aura?.second ?: 0
+            row.traitsText = traits?.first
+            row.traitsColor = traits?.second ?: 0
             row.hp = hpText(health, maxHealth, ratio)
             if (row.showArmor) {
                 row.armorText = HudBar.number(armor)
@@ -196,7 +205,11 @@ object MobInfoBarRenderer {
         val vc = consumers.getBuffer(RenderLayer.getDebugFilledBox())
         val panel = (MobInfoBarConfig.backgroundOpacity * 255 / 100) shl 24
         for (row in rows) {
-            val topY = if (row.auraText != null) AURA_Y - 3f else NAME_Y - 3f
+            val topY = when {
+                row.auraText != null -> AURA_Y - 3f
+                row.traitsText != null -> TRAITS_Y - 3f
+                else -> NAME_Y - 3f
+            }
             val bottomY = if (row.showArmor) ARMOR_Y + ICON else BAR_H
             billboard(matrices, row.entity, row.pos, camera)
             quad(vc, matrices, GROUP_LEFT - 4f, topY, -GROUP_LEFT + 4f, bottomY + 3f, Z_BACK, tint(panel, row.alpha))
@@ -270,6 +283,13 @@ object MobInfoBarRenderer {
                 textRenderer.draw(
                     auraText, -textRenderer.getWidth(auraText) / 2f, AURA_Y, tint(row.auraColor, row.alpha),
                     true, matrix, consumers, layer, 0, LIGHT
+                )
+            }
+            val traitsText = row.traitsText
+            if (traitsText != null) {
+                textRenderer.draw(
+                    traitsText, -textRenderer.getWidth(traitsText) / 2f, TRAITS_Y,
+                    tint(row.traitsColor, row.alpha), true, matrix, consumers, layer, 0, LIGHT
                 )
             }
             if (row.hp.isNotEmpty()) {
@@ -384,6 +404,45 @@ object MobInfoBarRenderer {
         if (units <= 0f) return null
         val name = Text.translatable("element.simple_tweaks." + element.id).string
         return (name + " " + units.roundToInt()) to element.color
+    }
+
+    /**
+     * Element · resistance · affix line, or null when the mob has neither — the same "no line, no space"
+     * rule as [aura]. Colour: the element when there is one, else the first affix's colour.
+     */
+    private fun traits(entity: LivingEntity): Pair<String, Int>? {
+        if (!MobInfoBarConfig.showMobTraits) return null
+        if (entity !is MobEntity) return null
+        val traits = MobTraitsSync.peek(entity) ?: return null
+        val parts = ArrayList<String>(3)
+        var color = 0xFFFFFF
+        val element = traits.element
+        if (element != null) {
+            val head = StringBuilder(Text.translatable("element.simple_tweaks." + element.id).string)
+            if (traits.resistancePercent > 0) head.append(' ').append(traits.resistancePercent).append('%')
+            if (traits.resistTier > 0) head.append(' ').append(MobAffixes.roman(traits.resistTier))
+            parts.add(head.toString())
+            traits.secondaryElement?.let {
+                parts.add(Text.translatable("mob_traits.simple_tweaks.secondary",
+                    Text.translatable("element.simple_tweaks." + it.id).string).string)
+            }
+            traits.weakness?.let {
+                parts.add(Text.translatable("mob_traits.simple_tweaks.weak",
+                    Text.translatable("element.simple_tweaks." + it.id).string).string)
+            }
+            color = element.color
+        }
+        val affixes = MobAffixes.affixesOf(traits.affixMask)
+        if (affixes.isNotEmpty()) {
+            parts.add(affixes.joinToString(" ") { affix ->
+                val tier = MobAffixes.tierFromPacked(traits.affixTiers, affix)
+                val name = Text.translatable(affix.langKey()).string
+                if (tier > 0) "$name ${MobAffixes.roman(tier)}" else name
+            })
+            if (element == null) color = affixes.first().color
+        }
+        if (parts.isEmpty()) return null
+        return parts.joinToString(" ") to color
     }
 
     private fun label(entity: LivingEntity): String {

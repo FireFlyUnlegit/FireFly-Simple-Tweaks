@@ -1,6 +1,7 @@
 package dev.firefly.simpletweaks.network.packets
 
 import dev.firefly.simpletweaks.client.ClientScreenOpener
+import dev.firefly.simpletweaks.client.ElementCodexScreen
 import dev.firefly.simpletweaks.client.EnchantInfoScreen
 import dev.firefly.simpletweaks.client.SimpleTweaksConfigScreen
 import dev.firefly.simpletweaks.client.StatsScreen
@@ -29,6 +30,9 @@ object PacketOpenModScreenReceiver {
                     }
                     PacketOpenModScreen.STATS -> {
                         ClientScreenOpener.queue(StatsScreen(parent)); true
+                    }
+                    PacketOpenModScreen.CODEX -> {
+                        ClientScreenOpener.queue(ElementCodexScreen(parent)); true
                     }
                     else -> false
                 }

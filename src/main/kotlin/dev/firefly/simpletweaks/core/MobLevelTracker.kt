@@ -1,6 +1,7 @@
 package dev.firefly.simpletweaks.core
 
 import dev.firefly.simpletweaks.util.mobs.MobLevelSync
+import dev.firefly.simpletweaks.util.mobs.MobTraitsSync
 import net.fabricmc.fabric.api.networking.v1.EntityTrackingEvents
 import net.minecraft.entity.mob.MobEntity
 
@@ -28,6 +29,7 @@ object MobLevelTracker {
         EntityTrackingEvents.START_TRACKING.register { entity, player ->
             if (entity !is MobEntity) return@register
             MobLevelSync.announce(entity.id, MobLevelSync.levelOf(entity), player)
+            MobTraitsSync.announce(entity, player)
         }
     }
 }

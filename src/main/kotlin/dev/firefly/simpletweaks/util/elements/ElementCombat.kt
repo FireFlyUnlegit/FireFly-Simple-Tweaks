@@ -1,4 +1,4 @@
-﻿package dev.firefly.simpletweaks.util.elements
+package dev.firefly.simpletweaks.util.elements
 
 import dev.firefly.simpletweaks.SimpleTweaks
 import dev.firefly.simpletweaks.compat.FSTLog
@@ -723,14 +723,28 @@ object ElementCombat : dev.firefly.simpletweaks.core.Listenable {
         e.amount = kept
 
         rememberElement(target, element)
-        // The victim also gets the aura: without it a mob's element could only ever hit, never set up a
-        // reaction on the player 閳?i.e. the whole element game was one-directional.
-        ElementAuras.attach(target, element, MobElements.AURA_UNITS)
+        // Route through the reaction engine just like a player's conversion: every mob hit still attaches
+        // its element (forced past the attachment ICD, as the old direct attach was unconditional), but now
+        // also reacts with whatever aura the victim already carries.
+        val reacted = ElementMarks.recordAndReact(
+            attacker = null,
+            target = target,
+            element = element,
+            damage = original,
+            units = MobElements.AURA_UNITS,
+            forceAttach = true,
+            source = e.source,
+            dealer = attacker,
+        )
+        if (reacted.amplify > 1f) {
+            e.amount *= reacted.amplify
+        }
         enqueueElemental(attacker, target, element, reDealt)
 
         FSTLog.log("Element") {
             "mob=${mob.type.name.string}, level=$level, element=${element.id}, " +
-                "amount=${"%.2f".format(original)}->${"%.2f".format(e.amount)}, " +
+                "amount=${"%.2f".format(original)}->${"%.2f".format(e.amount)}, reaction=${reacted.key ?: "none"}, " +
+                "amplify=${"%.2f".format(reacted.amplify)}, " +
                 "fraction=$fraction, elemental=${"%.2f".format(reDealt)}, " +
                 "aura=${ElementAuras.describe(target)}, outcome=mob-elemental-attack"
         }
@@ -771,7 +785,11 @@ object ElementCombat : dev.firefly.simpletweaks.core.Listenable {
         val enchantReduction = ElementMath.protectionReduction(level)
         val wardReduction = wardReduction(e.entityLiving)
         val mob = e.entityLiving as? MobEntity
-        val mobReduction = if (mob != null) MobElements.resistanceFor(mob, element) else 0f
+        val mobReductionRaw = if (mob != null) MobElements.resistanceFor(mob, element) else 0f
+        // Weakness is stored as negative resistance; keep it out of ElementMath.mitigatedShare (which
+        // clamps to 0..1) and apply it as an explicit vulnerability multiplier below.
+        val mobWeakness = (-mobReductionRaw).coerceAtLeast(0f)
+        val mobReduction = mobReductionRaw.coerceAtLeast(0f)
         val penetration = penetrationOf(e.source.attacker as? LivingEntity, e.source)
 
         // `elemental_supremacy` is its **own** mitigation source, not a change to the affinity cap: the chain is
@@ -784,10 +802,12 @@ object ElementCombat : dev.firefly.simpletweaks.core.Listenable {
             enchantReduction, mobReduction, wardReduction, supremacyReduction, penetration
         )
 
-        if (effective <= 0f) return
+        if (effective <= 0f && mobWeakness <= 0f) return
 
         val before = e.amount
-        e.amount = (e.amount * (1.0f - effective)).coerceAtLeast(0f)
+        var after = e.amount * (1.0f - effective)
+        if (mobWeakness > 0f) after *= 1.0f + mobWeakness
+        e.amount = after.coerceAtLeast(0f)
 
         FSTLog.log("Element") {
             "protected=${element.id}, lvl=$level, " +
@@ -795,6 +815,7 @@ object ElementCombat : dev.firefly.simpletweaks.core.Listenable {
                 "ward=${"%.2f".format(wardReduction)}, " +
                 "supremacy=${"%.2f".format(supremacyReduction)}, " +
                 "mobResistance=${"%.2f".format(mobReduction)}, " +
+                "mobWeakness=${"%.2f".format(mobWeakness)}, " +
                 "penetration=${"%.2f".format(penetration)}, " +
                 "amount=${"%.2f".format(before)}->${"%.2f".format(e.amount)}, outcome=reduced"
         }

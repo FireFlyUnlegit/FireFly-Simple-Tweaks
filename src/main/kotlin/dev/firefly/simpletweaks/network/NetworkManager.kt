@@ -13,6 +13,8 @@ import dev.firefly.simpletweaks.network.packets.PacketLaser
 import dev.firefly.simpletweaks.network.packets.PacketManaPoolSync
 import dev.firefly.simpletweaks.network.packets.PacketElementAura
 import dev.firefly.simpletweaks.network.packets.PacketMobLevel
+import dev.firefly.simpletweaks.network.packets.PacketMobTraits
+import dev.firefly.simpletweaks.network.packets.PacketMobTraitsV2
 import dev.firefly.simpletweaks.network.packets.PacketOpenModScreen
 import dev.firefly.simpletweaks.network.packets.PacketResetAttackCooldown
 import net.fabricmc.fabric.api.networking.v1.PayloadTypeRegistry
@@ -94,6 +96,11 @@ object NetworkManager {
         // Mob levels: the level lives in server-side NBT, so the client cannot derive it. Sent once per
         // player when tracking starts -- see `PacketMobLevel` and `MobLevelSync`.
         PayloadTypeRegistry.playS2C().register(PacketMobLevel.ID, PacketMobLevel.CODEC)
+        // Element / resistance / elite affixes: also server-only state, and a separate payload because
+        // adding fields to `PacketMobLevel` would break older clients (AGENTS §4.11).
+        PayloadTypeRegistry.playS2C().register(PacketMobTraits.ID, PacketMobTraits.CODEC)
+        // Rich traits (affix tiers + resistance profile) on a new id; the old payload stays registered.
+        PayloadTypeRegistry.playS2C().register(PacketMobTraitsV2.ID, PacketMobTraitsV2.CODEC)
         // Elemental aura on an entity -- server-side WeakHashMap state, so the client cannot derive it.
         // See `ElementAuraTracker`; a new payload id needs no PROTOCOL_VERSION bump (AGENTS §4.11).
         PayloadTypeRegistry.playS2C().register(PacketElementAura.ID, PacketElementAura.CODEC)

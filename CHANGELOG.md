@@ -7,6 +7,114 @@ Cut a release by adding a section headed `## [<mod_version>] - <date>`. `release
 the section whose header contains `[<mod_version>]`, so the heading has to match `mod_version`
 in `gradle.properties`.
 
+## [2.6.2] - 2027-01-01
+
+Minecraft 1.21.1 · Fabric · requires Fabric API and Fabric Language Kotlin
+
+Elite mobs become truly elite: resistance grades, multi-affix mobs and bosses, group hatred commands,
+and a big batch of combat and command fixes.
+
+### Added
+
+**`/fst summon` command**
+`/fst summon <entity> [pos <x> <y> <z>] [level <n>] [element <id|none>] [affixes <id[.grade]+...|none>] [boss]`
+summons a mob with explicit level, element, elite affixes (any number at once, each with an optional
+grade `.1`–`.5`) and boss flag. Options may be written in any order. Works under `/fst` and
+`/simple_tweaks` with permission level 2.
+
+**`/fst hate` and `/fst calm` commands**
+`/fst hate <attackers> <targets> [duration <seconds>]` makes every mob in the attacker selector hunt
+the target group: each attacker picks the nearest target, chases and attacks it, and switches when it
+dies. Lasts 60 seconds by default (`duration` 1–3600). `/fst calm [attackers]` or
+`/fst hate clear [attackers]` clears hatred and drops current targets. Session-only, not saved.
+
+**Resistance grades and defensive affixes**
+Elemental mobs gain resistance grades I–V from their level: strong resistance to their own element
+(35%→75%), moderate resistance to one random secondary element (14%→30%), and a random weakness that
+takes extra damage (+9%→+25%); other elements are neutral. The info bar shows the element, resistance
+percentage and grade, plus the secondary and weak elements. New affixes: Spellward (all elemental
+damage reduction), Adaptive (stacking resistance after repeated elemental hits) and Steadfast (dampens
+amplifying and transformative reaction damage).
+
+**21 elite affixes with grades I–V**
+Armored, Swift, Vampiric, Warded, Frenzied, Hardened, Massive, Ferocious, Regenerating, Venomous,
+Thorns, Blazing, Spellward, Adaptive, Steadfast, Corrosive, Chilling, Blinding, Executioner, Berserk
+and Reach. A natural elite now carries several affixes at once: at least 1 at Lv1–9, then +1 every
+10 levels (2 from Lv10, 3 from Lv20, 4 from Lv30, 5 from Lv40, 6 from Lv50), with a 20% chance for
+one extra (cap 6). Every affix scales with its grade.
+
+**Per-save gameplay configuration**
+Mob enhancement, enchantment blacklist and attribute-cap settings now live in each save's
+`simple_tweaks.json`, so different worlds no longer overwrite each other. Display settings stay global.
+
+### Changed
+
+- **Super Knockback now respects knockback resistance**: horizontal and vertical knockback are scaled
+  by `1 - resistance`; a mob at 100% resistance (including bosses) is not moved at all.
+- **Frenzied** now actually shortens the melee attack interval (I 18 ticks → V 12 ticks, vanilla 20);
+  **Reach** expands the melee attack box up to 3.0 blocks (the player cap, never beyond).
+- **Mob attacks by all elemental mobs (not just bosses)** now trigger elemental reactions; previously
+  a common elemental mob only attached its element to the victim.
+- Short-form `/summon <mob>` and NBT-authored `/summon` mobs now receive the full spawn enrichment
+  (level, element, affixes, boss) exactly once, and survive chunk reloads without re-rolling or
+  double-applying modifiers.
+- `/fst summon`, `/fst hate` and `/fst calm` are registered under both `/simple_tweaks` and `/fst`.
+
+### Fixed
+
+- Super Knockback ignored knockback resistance and pushed even 100%-resistant bosses
+- Elemental mobs could not trigger reactions on targets that already carried an element
+- Short-form and NBT `/summon` mobs skipped affix/boss rolls or applied stats only partially
+- The info bar trait line now shows multiple affixes with their grades, secondary and weak elements
+
+## [2.6.1] - 2026-12-05
+
+Minecraft 1.21.1 · Fabric · requires Fabric API and Fabric Language Kotlin
+
+Mob elements become visible, elite mobs arrive, and the enchanter gets a server-side ability to
+switch any enchantment off.
+
+### Added
+
+**Element reaction codex**
+A 7×7 matrix of every reaction: rows are the mark on the target, columns the element that triggers
+it. Every cell shows the reaction's initial, and hovering it gives the multiplier, the aura units it
+consumes and how long the effect lasts. Open with `/fst codex`, or from the button under the
+enchantment index.
+
+- Generated from the same table the combat code reads, so a codex cell cannot disagree with a hit
+
+**Mob elements and resistance on the info bar**
+Mobs that carry an element now show a line above their aura: element, its resistance percentage and
+any elite affixes. Resistance is sent as the final percentage the server will apply, not as a level
+to recompute on the client, so the bar cannot drift away from real damage.
+
+**Elite affixes**
+Levelled mobs can spawn with one of six affixes — Armored, Swift, Vampiric, Warded, Frenzied,
+Hardened — at 5% at Lv.1 rising to 35% at Lv.25, with a 25% chance of a second affix from Lv.10.
+Vampiric mobs heal for 25% of the damage they deal; Warded mobs raise their resistance cap to 80%.
+Toggle everything with `Elite affixes` on the Mob enhancement page.
+
+**Server-side enchantment blacklist**
+`/fst enchant ban <enchantment>`, `unban` and `blacklist` (admin, permission level 2) switch an
+enchantment off: its item levels read as zero, its presence cache is invalidated, and it stops
+appearing in loot. `/fst diagnose` prints a one-block summary of mobs, elements and the blacklist.
+
+### Changed
+
+**Config screen rebuilt around categories**
+A permanent category column on the left (General / Damage / Mobs / Mob bar / Numbers / Movement),
+one scrolling panel on the right. Options that belong to the same subsystem sit together instead of
+being split across numbered pages.
+
+### Fixed
+
+- Element codex column headers overlapped each other for long names; they are now set diagonally
+- The config screen's "applies at once" hint was drawn below the panel edge
+- Damage numbers at the end of their fade turned fully opaque for the last couple of frames before
+  disappearing: vanilla's text renderer forces an opaque colour whenever the alpha byte is below
+  4/255, so those frames were skipped instead
+
 ## [2.6.0] - 2026-11-29
 
 Minecraft 1.21.1 · Fabric · requires Fabric API and Fabric Language Kotlin

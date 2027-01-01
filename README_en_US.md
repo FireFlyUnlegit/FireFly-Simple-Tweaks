@@ -12,14 +12,14 @@
 
 A Minecraft mod I build for fun: new enchantments, new mechanics and better combat feedback for vanilla.
 
-Current **1.21.1 / Fabric** release: **v2.6.0** (174 enchantments, 17 elemental reactions, aura gauges, reworked armour curve).
+Current **1.21.1 / Fabric** release: **v2.6.2** (174 enchantments, 17 elemental reactions, aura gauges, reworked armour curve).
 
 ## 🌿 Branches
 
 | Branch                                                                                        | Game version | Loader | Status        |
 |-----------------------------------------------------------------------------------------------|--------------|--------|---------------|
 | [`forge-1.12.2`](https://github.com/FireFlyUnlegit/FireFly-Simple-Tweaks/tree/forge-1.12.2)   | 1.12.2       | Forge  | ✅ Stable     |
-| [`fabric-1.21.1`](https://github.com/FireFlyUnlegit/FireFly-Simple-Tweaks/tree/fabric-1.21.1) | 1.21.1       | Fabric | ✅ **v2.6.0** |
+| [`fabric-1.21.1`](https://github.com/FireFlyUnlegit/FireFly-Simple-Tweaks/tree/fabric-1.21.1) | 1.21.1       | Fabric | ✅ **v2.6.2** |
 
 - The **1.21.1 / Fabric** port is a full cross-version rewrite — see [`MIGRATION.md`](./MIGRATION.md)
 - The two versions are maintained **in parallel**, never merged
@@ -327,11 +327,33 @@ the same tab holds the three 0–100 **level-up chances** (see "levelling in com
   armour. Enchantment strength comes from the **mob's total level budget**: `1 + level/10` levels
   (Lv1–9 → 1, Lv10–19 → 2, Lv20–29 → 3 …), spread across its gear, at most 3 enchantments per item.
   **Those enchantments are stripped from drops**, so modded enchantments never leak to players
-- **Elemental attacks and resistances** — mobs can carry an attack element (extra elemental damage on hit)
-  and elemental resistances that scale with level
+- **Elemental attacks and resistances** — mobs can carry an attack element (extra elemental damage on hit);
+  an elemental mob gets resistance grade I–V from its level: strong resistance to its own element
+  (35%→75%), moderate resistance to one random secondary element (14%→30%), and a random weakness that
+  takes extra damage (+9%→+25%); other elements are neutral. The info bar shows `element resistance% grade`,
+  `2nd X` and `weak X`
+- **Elemental defence mechanics** — affix `Spellward` reduces all elemental damage; `Adaptive` stacks
+  resistance to an element each time the mob is hit by it (up to 5 stacks, 8 s); `Steadfast` dampens
+  amplifying and transformative reaction damage
+- **Elite affixes, grades I–V (21 total, multiple at once)** — grade follows mob level (Lv1–10 I / 11–20 II /
+  21–30 III / 31–40 IV / 41+ V; a natural spawn has a 15% chance to roll one grade higher). A natural elite
+  carries several affixes at once: at least 1 at Lv1–9, then +1 every 10 levels (2 from Lv10, 3 from Lv20,
+  4 from Lv30, 5 from Lv40, 6 from Lv50), with a 20% chance for one extra (cap 6); `/fst summon` accepts any
+  number up to all 21: Armored, Swift, Vampiric, Warded, Frenzied, Hardened, Massive, Ferocious,
+  Regenerating, Venomous, Thorns, Blazing, Spellward, Adaptive, Steadfast, Corrosive, Chilling, Blinding,
+  Executioner, Berserk, Reach
+  - `Frenzied` actually shortens the melee attack interval (I 18 ticks → V 12 ticks, vanilla 20);
+    `Reach` expands the melee attack box up to 3.0 blocks (the player cap, never beyond)
+  - All other affixes scale per grade too: e.g. Vampiric 25%→45% lifesteal, Thorns 20%→44% reflect,
+    Executioner +6%→+30% against targets below 35% health, Berserk up to +5%→+25% damage as health drops
 - **Creeper enhancement** — explosion power scales with level (capped)
 - **Difficulty offset** — `/simple_tweaks difficulty <0-100>` temporarily raises the base difficulty so you
   can watch the level/enchantment/element probabilities change; `reset` clears it (**session only**, never saved)
+- **Group hatred command** — `/fst hate <attackers> <targets> [duration <seconds>]` makes every mob in the
+  attacker selector hunt the target group: each attacker picks the nearest target and chases/attacks it,
+  switching when that target dies. Lasts 60 s by default (`duration` accepts 1–3600 s); `/fst calm [attackers]`
+  or `/fst hate clear [attackers]` clears it immediately. Session-only, not saved; attackers must be mobs
+  (non-mobs in the selector are ignored) and targets can be any living entity
 
 ---
 
@@ -381,6 +403,9 @@ Every command lives under **`/simple_tweaks`**; `/fst` is an exact alias.
 | `/fst stconfig` | open the config screen | none |
 | `/fst stats` | open the stats overview: power breakdown, live attributes, and the damage-modifier block (final damage / final reduction / elemental mastery / conversion / penetration / reaction and ranged bonuses, with Finality, Bulwark, Elemental Surge, Reaction Surge and Heavenly Punishment folded in — shown even without Arcane Echo) (`st` also works) | none |
 | `/fst enchant <target> <enchantment> <level> [slot]` | set an enchantment, level `0` removes it | OP 2 |
+| `/fst summon <entity> [pos <x> <y> <z>] [level <n>] [element <id\|none>] [affixes <id[.grade]+id[.grade]\|none>] [boss]` | summon an entity with explicit level, element, elite affixes and boss flag (`+`-separate affixes, any number at once; `.1`–`.5` sets a grade, omitted grade follows `level`, `none` clears them; works under both `/fst` and `/simple_tweaks`) | OP 2 |
+| `/fst hate <attackers> <targets> [duration <seconds>]` | make mobs in the attacker selector hunt entities in the target selector; 60 s by default, `duration` 1–3600 | OP 2 |
+| `/fst calm [attackers]` (alias `/fst hate clear [attackers]`) | clear hatred for the given mobs, or all mobs when omitted, and drop their current targets | OP 2 |
 | `/fst difficulty` | show the session offset and the persistent offset | OP 2 |
 | `/fst difficulty <0-100>` | temporarily raise the base difficulty (**session only**) | OP 2 |
 | `/fst difficulty reset` | clear the session offset | OP 2 |
@@ -393,7 +418,13 @@ Every command lives under **`/simple_tweaks`**; `/fst` is an exact alias.
 | `/fst debugItem enchants show\|copy\|paste\|merge\|set\|remove\|clear` | **copy enchantments onto another item**: hold A and `copy`, hold B and `paste`; B's other components are untouched | OP 2 |
 | `/fst debugItem name\|damage\|unbreakable` | quick name / durability / unbreakable edits | OP 2 |
 
-> You can also edit `config/simple_tweaks.json` directly; `/fst stconfig` is its GUI and applies changes live.
+> Config is two-layered: **client/display preferences** (`general`, `damageIndicator`, `mobInfoBar`) live in
+> `config/simple_tweaks.json` and are shared everywhere; **gameplay balance** (`mobEnhancement.*` including
+> elite/boss chances, `enchantTuning.banned`, `attributeCaps.*`) is saved per world in `<save>/simple_tweaks.json`.
+> A new world starts from the global file's gameplay sections; an old save without a gameplay file starts from
+> code defaults once. Editing those values (`/fst stconfig`, `/fst difficulty modify`, `/fst enchant ban`) writes
+> only the current save. On a dedicated server the config screen edits only the local client file; change the
+> server's gameplay with server-side commands or its save file directly.
 
 ---
 

@@ -6,6 +6,7 @@ import dev.firefly.simpletweaks.util.combatStack
 import dev.firefly.simpletweaks.util.damagesource.damageElemental
 import dev.firefly.simpletweaks.util.getItemSpecificEnchantLevel
 import dev.firefly.simpletweaks.util.chestplate
+import dev.firefly.simpletweaks.util.mobs.MobAffixes
 import dev.firefly.simpletweaks.enchantments.generated.GeneratedEnchantments
 import net.minecraft.entity.LivingEntity
 import net.minecraft.entity.attribute.EntityAttributeInstance
@@ -14,6 +15,7 @@ import net.minecraft.entity.attribute.EntityAttributes
 import net.minecraft.entity.damage.DamageSource
 import net.minecraft.entity.effect.StatusEffectInstance
 import net.minecraft.entity.effect.StatusEffects
+import net.minecraft.entity.mob.MobEntity
 import net.minecraft.entity.player.PlayerEntity
 import net.minecraft.particle.ParticleTypes
 import net.minecraft.server.world.ServerWorld
@@ -91,6 +93,7 @@ object ElementMarks {
      * @param damage the triggering hit's damage, after mastery; only amplifying reactions look at it
      * @param forceAttach bypass the attachment ICD (DoT ticks and the mod's own re-dealt damage)
      */
+    @JvmOverloads
     fun recordAndReact(
         attacker: PlayerEntity?,
         target: LivingEntity,
@@ -106,9 +109,15 @@ object ElementMarks {
          * the sword the player swapped to while it flew (`build=cleanup31`).
          */
         source: net.minecraft.entity.damage.DamageSource? = null,
+        /**
+         * The entity that actually delivered the hit when it is not a player (a mob). Player-only scaling
+         * still reads [attacker]; reaction riders, lifesteal and status-effect attribution use this dealer.
+         */
+        dealer: LivingEntity? = null,
     ): ReactionOutcome {
         if (!target.isAlive) return ReactionOutcome()
         val now = target.world.time
+        val actor = dealer ?: attacker
 
         // 激化 state first: it is a buff on the target, not an aura, and it applies to nature/lightning
         // hits whether or not this particular hit was allowed to attach.
@@ -145,7 +154,7 @@ object ElementMarks {
                 val cost = maxOf(units, reaction.triggerUnits) * dampening
                 val consumed = ElementAuras.consume(target, cost)
 
-                outcome = apply(attacker, target, reaction, damage, auraUnits, consumed, dampening, source)
+                outcome = apply(attacker, actor, target, reaction, damage, auraUnits, consumed, dampening, source)
 
                 // `elemental_sovereign`: every reaction this attacker triggers is worth more. Applied to the
                 // outcome rather than inside `apply` so amplifying and transformative reactions scale through
@@ -171,12 +180,12 @@ object ElementMarks {
                 // firing weapon, see `ShotWeapon`), so a blessing can be read even after a swap.
                 outcome.weapon = attacker?.combatStack(source)?.takeUnless { it.isEmpty }
 
-                ReactionSeam.fire(attacker, target, element, outcome)
+                ReactionSeam.fire(actor, target, element, outcome)
 
                 // The label is emitted **after** the seam, not inside `apply`: 月/星祝福 rewrite the name
                 // through `outcome.labelPrefix`, and emitting earlier made the rewrite impossible
                 // (`build=cleanup99`).
-                noticeReaction(attacker, target, reaction, outcome.labelAmount, outcome.labelPrefix)
+                noticeReaction(actor, target, reaction, outcome.labelAmount, outcome.labelPrefix)
 
                 FSTLog.log("Element") {
                     "reaction=${reaction.key}, aura=${auraElement.id}:${"%.2f".format(auraUnits)}, " +
@@ -194,8 +203,8 @@ object ElementMarks {
         ElementAuras.attach(target, element, units)
         if (isQuickened && (element == ElementType.NATURE || element == ElementType.LIGHTNING)) {
             flat = quickenBonus(attacker, target, reactionKey = null, source = source)
-            if (flat > 0f && attacker != null) {
-                ElementCombat.enqueueElemental(attacker, target, element, flat)
+            if (flat > 0f && actor != null) {
+                ElementCombat.enqueueElemental(actor, target, element, flat)
             }
             outcome = ReactionOutcome(key = null, flatDamage = flat)
         }
@@ -203,6 +212,7 @@ object ElementMarks {
     }
 
     /** Convenience wrapper for the two call sites that only want the reaction name. */
+    @JvmOverloads
     fun record(
         attacker: PlayerEntity?,
         target: LivingEntity,
@@ -210,7 +220,8 @@ object ElementMarks {
         damage: Float,
         units: Float = ElementAuras.WEAK,
         source: net.minecraft.entity.damage.DamageSource? = null,
-    ): ReactionOutcome = recordAndReact(attacker, target, element, damage, units, source = source)
+        dealer: LivingEntity? = null,
+    ): ReactionOutcome = recordAndReact(attacker, target, element, damage, units, source = source, dealer = dealer)
 
     /**
      * Sets [element] as the target's aura **without** looking for a reaction.
@@ -239,6 +250,7 @@ object ElementMarks {
      */
     private fun apply(
         attacker: PlayerEntity?,
+        dealer: LivingEntity?,
         target: LivingEntity,
         reaction: ElementReaction,
         damage: Float,
@@ -250,7 +262,9 @@ object ElementMarks {
         val resonance = attacker?.let { ElementCombat.resonanceMultiplier(it, source) } ?: 1f
 
         // 增幅: hand the multiplier back to the caller, which owns `e.amount`.
-        val amplify = reaction.amplify
+        // STEADFAST dampens reaction damage specifically (both the amplifier and the flat rider).
+        val steadfast = if (target is MobEntity) MobAffixes.steadfastScale(target) else 1f
+        val amplify = if (reaction.amplify > 1f) 1f + (reaction.amplify - 1f) * steadfast else reaction.amplify
 
         // 剧变: its own flat hit, scaled by attacker level + mastery (never by the weapon).
         //
@@ -271,9 +285,9 @@ object ElementMarks {
                 }
             } else {
                 TRANSFORMATIVE_AT[target] = now
-                flat = transformativeDamage(attacker, reaction.transformativeCoeff, source) * resonance
-                if (flat > 0f && attacker != null) {
-                    ElementCombat.enqueueElemental(attacker, target, reaction.trigger, flat)
+                flat = transformativeDamage(attacker, reaction.transformativeCoeff, source) * resonance * steadfast
+                if (flat > 0f && dealer != null) {
+                    ElementCombat.enqueueElemental(dealer, target, reaction.trigger, flat)
                 }
             }
         }
@@ -307,14 +321,14 @@ object ElementMarks {
         if (reaction.slowTicks > 0) {
             target.addStatusEffect(
                 StatusEffectInstance(StatusEffects.SLOWNESS, reaction.slowTicks, reaction.slownessAmplifier),
-                attacker,
+                dealer,
             )
         }
         if (reaction.blindTicks > 0) {
-            target.addStatusEffect(StatusEffectInstance(StatusEffects.BLINDNESS, reaction.blindTicks), attacker)
+            target.addStatusEffect(StatusEffectInstance(StatusEffects.BLINDNESS, reaction.blindTicks), dealer)
         }
-        if (reaction.healAttacker > 0f && damage > 0f && attacker != null && attacker.isAlive) {
-            attacker.heal(damage * reaction.healAttacker)
+        if (reaction.healAttacker > 0f && damage > 0f && dealer != null && dealer.isAlive) {
+            dealer.heal(damage * reaction.healAttacker)
         }
 
         spawnBurst(target, reaction.trigger)
@@ -546,7 +560,7 @@ object ElementMarks {
      * Throttled per target, because a label is spawned per hit rather than per player.
      */
     private fun noticeReaction(
-        attacker: PlayerEntity?,
+        attacker: LivingEntity?,
         target: LivingEntity,
         reaction: ElementReaction,
         amount: Float,

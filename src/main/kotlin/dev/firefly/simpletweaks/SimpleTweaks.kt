@@ -4,6 +4,7 @@ import dev.firefly.simpletweaks.compat.bridge.ServerEventBridge
 import dev.firefly.simpletweaks.core.EnchantCommand
 import dev.firefly.simpletweaks.core.EnchantmentManager
 import dev.firefly.simpletweaks.core.config.SimpleTweaksConfig
+import dev.firefly.simpletweaks.core.config.WorldGameplayConfig
 import dev.firefly.simpletweaks.core.MobLevelTracker
 import dev.firefly.simpletweaks.core.MobSpawnEnhancer
 import dev.firefly.simpletweaks.core.registerEvents
@@ -14,6 +15,9 @@ import dev.firefly.simpletweaks.util.ArrowDamageSeam
 import dev.firefly.simpletweaks.util.elements.ElementCombat
 import dev.firefly.simpletweaks.util.elements.ElementShredTicker
 import dev.firefly.simpletweaks.util.mobs.MobAbilityDamage
+import dev.firefly.simpletweaks.util.mobs.MobAffixListener
+import dev.firefly.simpletweaks.util.mobs.MobBossBars
+import dev.firefly.simpletweaks.util.mobs.MobBossCombat
 import dev.firefly.simpletweaks.util.mobs.MobRegen
 import net.fabricmc.api.ModInitializer
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents
@@ -41,6 +45,8 @@ class SimpleTweaks : ModInitializer {
         // Config first: anything registered below may read it (the 1.12.2 order had the config
         // annotation system load before preInit handlers ran, for the same reason).
         SimpleTweaksConfig.load()
+        // Gameplay and balance keys live in each save; the global file only seeds new worlds.
+        WorldGameplayConfig.register()
 
         // Fabric callbacks -> Forge-shaped events. Must come first: the bridges are what make
         // TickEvent / PlayerEvent reach the handlers registered below.
@@ -83,6 +89,12 @@ class SimpleTweaks : ModInitializer {
         MobSpawnEnhancer.register()
         // Server: out-of-combat healing for mobs (see MobRegen).
         MobRegen.registerEvents()
+        // Server: the behavioural half of the elite affixes (vampiric lifesteal).
+        MobAffixListener.registerEvents()
+        // Server: boss hits attach an element and heal the boss; bars are created on ENTITY_LOAD, after
+        // MobSpawnEnhancer has had the chance to promote the mob.
+        MobBossCombat.registerEvents()
+        MobBossBars.register()
         NetworkManager.registerPackets()
         NetworkManager.registerServerReceivers()
         DamageIndicatorHandler.registerEvents()

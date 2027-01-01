@@ -1,6 +1,7 @@
 package dev.firefly.simpletweaks.util
 
 import dev.firefly.simpletweaks.compat.FSTLog
+import dev.firefly.simpletweaks.core.config.EnchantTuningConfig
 import dev.firefly.simpletweaks.enchantments.generated.GeneratedEnchantments
 import net.minecraft.component.ComponentType
 import net.minecraft.component.DataComponentTypes
@@ -20,7 +21,8 @@ object LootEnchantmentGuard {
 
     private fun isCreativeOnly(
         entry: net.minecraft.registry.entry.RegistryEntry<net.minecraft.enchantment.Enchantment>,
-    ): Boolean = CREATIVE_ONLY.any { entry.matchesKey(it) }
+    ): Boolean = CREATIVE_ONLY.any { entry.matchesKey(it) } ||
+        entry.key.map { EnchantTuningConfig.isBanned(it) }.orElse(false)
 
     /** Strips in place and reports whether anything was removed, for callers that want to log a count. */
     @JvmStatic

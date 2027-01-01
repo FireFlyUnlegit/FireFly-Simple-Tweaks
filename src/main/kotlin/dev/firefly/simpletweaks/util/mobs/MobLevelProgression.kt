@@ -151,6 +151,10 @@ object MobLevelProgression : Listenable {
         levelled.mobLevel = next
         // Re-running the spawn-time write is what makes the new level real (see this object's KDoc).
         MobLevels.apply(mob, next)
+        MobElements.ensureProfile(mob)
+        // ARMORED scales with level, so the affix has to be re-applied with the new stats.
+        MobAffixes.apply(mob, (mob as? AffixedMob)?.mobAffix ?: 0)
+        MobTraitsSync.announceToNearby(mob)
 
         FSTLog.log("MobLevelProgression") {
             // `max(spawnLevel, 1)` guards the `%.1f`/`%d` split: `spawnLevel` is an `Int`, so it must be

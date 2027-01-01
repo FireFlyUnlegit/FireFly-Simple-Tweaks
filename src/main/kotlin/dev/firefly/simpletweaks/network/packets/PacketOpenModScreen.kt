@@ -45,6 +45,9 @@ class PacketOpenModScreen(val screen: Int) : CustomPayload {
         /** [dev.firefly.simpletweaks.client.StatsScreen]. */
         const val STATS = 2
 
+        /** [dev.firefly.simpletweaks.client.ElementCodexScreen]. */
+        const val CODEX = 3
+
         val ID: CustomPayload.Id<PacketOpenModScreen> =
             CustomPayload.Id(Identifier.of(SimpleTweaks.MOD_ID, "open_mod_screen"))
 

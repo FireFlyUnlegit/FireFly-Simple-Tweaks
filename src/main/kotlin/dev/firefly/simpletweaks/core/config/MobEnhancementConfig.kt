@@ -70,6 +70,42 @@ object MobEnhancementConfig {
     var elementsEnabled: Boolean = true
 
     /**
+     * Roll elite affixes on top of the level (`MobAffixes`).
+     *
+     * Default **true**. Read by `MobAffixes.roll` (spawn roll) and `MobAffixes.apply` (stat writes);
+     * an affix already stored on a mob keeps working when this is switched off, same as the element.
+     */
+    @JvmStatic
+    var affixesEnabled: Boolean = true
+
+    /**
+     * Promote rare spawns to a boss (`MobBosses`).
+     *
+     * Default **true**. Read by `MobBosses.tryMakeBoss` only; a boss already stored in a save keeps its
+     * stats and bar when this is turned off (the flag is in NBT).
+     */
+    @JvmStatic
+    var bossEnabled: Boolean = true
+
+    /**
+     * Boss chance **in percent** per hostile spawn (0-100), rolled only at level >= [MobBosses.MIN_LEVEL].
+     *
+     * Read by `MobBosses.tryMakeBoss`. The chance is deliberately checked **before** the nearby-boss
+     * scan: most spawns fail here, and the scan is the expensive part.
+     */
+    @JvmStatic
+    var bossChancePercent: Int = 5
+
+    /**
+     * Radius **in chunks** inside which at most one boss may exist (1-32).
+     *
+     * Read by `MobBosses.tryMakeBoss` → `bossNear`. Chunks rather than blocks because that is how a player
+     * describes "how far apart should bosses be"; the conversion happens once, in blocks = chunks * 16.
+     */
+    @JvmStatic
+    var bossChunks: Int = 8
+
+    /**
      * Level-up chance **in percent** when the mob lands a hit on a player (`/stconfig` page 5, 0-100).
      *
      * Read by `MobLevelProgression#onMobHitsPlayer`. `0` disables this trigger without touching the
@@ -107,4 +143,22 @@ object MobEnhancementConfig {
      * `/fst difficulty check`.
      */
     var difficultyModifier: Float = 0f
+
+    /** Code defaults, used for old saves that have no per-save gameplay file yet. */
+    fun resetToDefaults() {
+        enabled = true
+        enchantmentsEnabled = true
+        levelsEnabled = true
+        elementsEnabled = true
+        affixesEnabled = true
+        bossEnabled = true
+        bossChancePercent = 5
+        bossChunks = 8
+        levelUpOnHitPlayer = 3
+        levelUpOnKill = 10
+        levelUpWhenHurt = 1
+        regenEnabled = true
+        regenPercent = 2
+        difficultyModifier = 0f
+    }
 }

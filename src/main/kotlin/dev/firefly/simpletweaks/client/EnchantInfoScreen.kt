@@ -98,6 +98,9 @@ class EnchantInfoScreen(private val parent: Screen?) :
         /** Height reserved for the view-toggle line under the icon grid. */
         const val TOGGLE_H = 18
 
+        /** Extra row for the element-codex link under the toggle. */
+        const val CODEX_H = 11
+
         /** Icons per row in the "by applicable item" view (the rarity view has its own rows). */
         const val ITEM_COLS = 5
 
@@ -233,10 +236,21 @@ class EnchantInfoScreen(private val parent: Screen?) :
         mx in advancedTabX() until advancedTabX() + 16 && my in advancedTabY() until advancedTabY() + 16
 
     /** Panel height for the main menu, so the toggle line always sits under the last row. */
-    private fun mainPanelHeight(): Int = MAIN_TITLE_H + currentRows().size * 18 + TOGGLE_H
+    private fun mainPanelHeight(): Int = MAIN_TITLE_H + currentRows().size * 18 + TOGGLE_H + CODEX_H
 
     /** Y of the "switch view" line. */
     private fun toggleY(): Int = guiTop + MAIN_TITLE_H + currentRows().size * 18 + 2
+
+    /** Y of the "element codex" line, one row under the switch-view line. */
+    private fun codexY(): Int = toggleY() + CODEX_H
+
+    private fun codexLabel(): MutableText = Text.translatable("gui.simple_tweaks.enchant_info.codex")
+
+    private fun codexHit(mx: Int, my: Int): Boolean {
+        val width = this.textRenderer.getWidth(codexLabel())
+        val left = guiLeft + (MAIN_WIDTH - width) / 2
+        return mx in left until left + width && my >= codexY() - 2 && my < codexY() + 10
+    }
 
     /** Label of the button that switches to the *other* view. */
     private fun toggleLabel(): MutableText =
@@ -443,6 +457,11 @@ class EnchantInfoScreen(private val parent: Screen?) :
             toggle.copy().formatted(Formatting.YELLOW),
             guiLeft + MAIN_WIDTH / 2, toggleY(), 0xFFFFFF,
         )
+        context.drawCenteredTextWithShadow(
+            this.textRenderer,
+            codexLabel().copy().formatted(Formatting.AQUA),
+            guiLeft + MAIN_WIDTH / 2, codexY(), 0xFFFFFF,
+        )
     }
 
     /** Hit box of the switch-view line, shared by rendering and click handling. */
@@ -641,6 +660,10 @@ class EnchantInfoScreen(private val parent: Screen?) :
             }
             if (toggleHit(mx, my)) {
                 toggleMode()
+                return true
+            }
+            if (codexHit(mx, my)) {
+                this.client?.setScreen(ElementCodexScreen(this))
                 return true
             }
             for (slot in slots) {
